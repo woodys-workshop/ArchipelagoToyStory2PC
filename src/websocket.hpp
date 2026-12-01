@@ -1,0 +1,229 @@
+#pragma once
+
+#include "version.h"
+
+#ifndef CURL_STATICLIB
+#define CURL_STATICLIB
+#endif
+#include <curl/curl.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+
+#include "permessage_deflate.hpp"
+#include "transport_error.hpp"
+#include "websocket_frames.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "crypt32.lib")
+
+namespace ap::net {
+using namespace std::chrono_literals;
+
+struct Endpoint {
+    std::string url; // ws:// or wss:// with an explicit port and path.
+    bool secure = false;
+};
+
+inline Endpoint endpoint(std::string_view url) {
+    if (url.empty() || url.size() > 2048 || url.find_first_of("#\\") != url.npos ||
+        std::any_of(url.begin(), url.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; })) {
+        throw std::invalid_argument("Invalid server URL. Use an ASCII host and a percent-encoded path.");
+    }
+    Endpoint result;
+    if (url.substr(0, 6) == "wss://") {
+        url.remove_prefix(6);
+        result.secure = true;
+    } else if (url.substr(0, 5) == "ws://") {
+        url.remove_prefix(5);
+    } else if (url.find("://") != url.npos) {
+        throw std::invalid_argument("Server must use ws://, wss:// or host:port.");
+    }
+    const auto end = url.find_first_of("/?");
+    auto host = url.substr(0, end);
+    if (host.empty() || host.find('@') != host.npos) {
+        throw std::invalid_argument("Server must contain a hostname without credentials.");
+    }
+    // Like the stock AP client, every scheme uses port 38281 when omitted; bare hosts use WS.
+    unsigned number = 38281;
+    size_t port = host.find(':');
+    if (host.front() == '[') {
+        const auto bracket = host.find(']');
+        if (bracket == host.npos || bracket <= 1) throw std::invalid_argument("Invalid IPv6 server address.");
+        port = bracket + 1 == host.size() ? host.npos : bracket + 1;
+    }
+    if (port != host.npos) {
+        const char* last = host.data() + host.size();
+        const auto parsed = std::from_chars(host.data() + port + 1, last, number);
+        if (host[port] != ':' || parsed.ec != std::errc{} || parsed.ptr != last || !number || number > 65535) {
+            throw std::invalid_argument("Invalid server port. Enclose IPv6 addresses in brackets.");
+        }
+        host = host.substr(0, port);
+    }
+    if (host.empty()) throw std::invalid_argument("Missing server hostname.");
+    result.url = (result.secure ? "wss://" : "ws://") + std::string(host) + ":" + std::to_string(number);
+    if (end == url.npos || url[end] == '?') result.url += '/';
+    if (end != url.npos) result.url += url.substr(end);
+    return result;
+}
+
+inline void check(CURLcode result, const char* operation) {
+    if (result == CURLE_OK) return;
+    std::string reason = std::string(operation) + ": " + curl_easy_strerror(result);
+    if (result == CURLE_PEER_FAILED_VERIFICATION || result == CURLE_SSL_CONNECT_ERROR) {
+        reason += " (TLS handshake or certificate validation failed)";
+    }
+    throw TransportError(reason);
+}
+
+using CurlHandle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
+inline CurlHandle open_curl(bool secure) {
+    // Initialized once and never cleaned up: the ASI is pinned. The AP socket and the sheet worker each take a handle.
+    static const CURLcode initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
+    check(initialized, "Initialize networking");
+    CurlHandle handle(curl_easy_init(), curl_easy_cleanup);
+    if (!handle) throw TransportError("Cannot allocate libcurl connection");
+    // Under Wine, Schannel does not validate the peer: give libcurl the trusted roots for its own checks.
+    if (secure && GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_server_call")) {
+        const auto store = CertOpenSystemStoreW(0, L"ROOT");
+        if (!store) throw TransportError("Cannot open the trusted root certificate store");
+        auto close = [](HCERTSTORE h) { CertCloseStore(h, 0); };
+        std::unique_ptr<void, decltype(close)> owner(store, close);
+        std::unique_ptr<const CERT_CONTEXT, decltype(&CertFreeCertificateContext)> cert(nullptr, CertFreeCertificateContext);
+        std::string roots;
+        for (;;) {
+            cert.reset(CertEnumCertificatesInStore(store, cert.release()));
+            if (!cert) break;
+            DWORD length = 0;
+            if (!CryptBinaryToStringA(cert->pbCertEncoded, cert->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length) {
+                throw TransportError("Cannot measure trusted root certificate");
+            }
+            std::string pem(length, '\0');
+            if (!CryptBinaryToStringA(cert->pbCertEncoded, cert->cbCertEncoded, CRYPT_STRING_BASE64HEADER, pem.data(), &length)) {
+                throw TransportError("Cannot encode trusted root certificate");
+            }
+            roots.append(pem.c_str());
+        }
+        if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND) || roots.empty()) {
+            throw TransportError("Cannot read the trusted root certificate store");
+        }
+        curl_blob blob{roots.data(), roots.size(), CURL_BLOB_COPY};
+        check(curl_easy_setopt(handle.get(), CURLOPT_CAINFO_BLOB, &blob), "Set trusted roots");
+    }
+    return handle;
+}
+
+class WebSocket {
+    using Clock = std::chrono::steady_clock;
+    CurlHandle connection{nullptr, curl_easy_cleanup};
+    curl_socket_t socket = CURL_SOCKET_BAD;
+    Inflater inflater;
+    FrameReader reader;
+    std::array<char, 16384> buffer;
+    std::string_view pending; // Received bytes in buffer that the reader has not consumed.
+
+    bool wait(short events, Clock::time_point deadline) const {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining <= 0ms) return false;
+        WSAPOLLFD fd{socket, events, 0};
+        const int ready = WSAPoll(&fd, 1, static_cast<int>(remaining.count()));
+        if (ready == SOCKET_ERROR) throw TransportError("Room socket poll failed (" + std::to_string(WSAGetLastError()) + ")");
+        return ready != 0;
+    }
+
+    void send_frame(FrameType type, std::string payload) {
+        std::array<unsigned char, 4> mask;
+        if (BCryptGenRandom(nullptr, mask.data(), static_cast<ULONG>(mask.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+            throw TransportError("Cannot generate WebSocket mask");
+        }
+        const auto frame = client_frame(type, std::move(payload), mask);
+        std::string_view bytes(frame);
+        const auto deadline = Clock::now() + 15s;
+        while (!bytes.empty()) {
+            size_t sent = 0;
+            const auto result = curl_easy_send(connection.get(), bytes.data(), bytes.size(), &sent);
+            if (result != CURLE_AGAIN) check(result, "Send WebSocket frame");
+            bytes.remove_prefix(sent);
+            if (bytes.empty()) return;
+            if (result == CURLE_OK && !sent) throw TransportError("Room socket closed while sending");
+            if (!wait(POLLWRNORM, deadline)) throw TransportError("Sending room message timed out");
+        }
+    }
+
+public:
+    explicit WebSocket(const Endpoint& address) {
+        // Declared first so the header list outlives the handle when the upgrade fails.
+        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> request(nullptr, curl_slist_free_all);
+        auto handle = open_curl(address.secure);
+        auto option = [&](CURLoption name, auto value) {
+            check(curl_easy_setopt(handle.get(), name, value), "Set WebSocket option");
+        };
+        const auto offer = std::string("Sec-WebSocket-Extensions: ") + deflate_offer;
+        request.reset(curl_slist_append(nullptr, offer.c_str()));
+        if (!request) throw TransportError("Cannot allocate WebSocket upgrade headers");
+        option(CURLOPT_URL, address.url.c_str());
+        option(CURLOPT_PROTOCOLS_STR, address.secure ? "wss" : "ws");
+        option(CURLOPT_FOLLOWLOCATION, 0L);
+        option(CURLOPT_SSL_VERIFYPEER, 1L);
+        option(CURLOPT_SSL_VERIFYHOST, 2L);
+        option(CURLOPT_USERAGENT, "ToyStory2AP/" TS2AP_VERSION);
+        option(CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+        option(CURLOPT_TIMEOUT_MS, 15000L);
+        option(CURLOPT_CONNECT_ONLY, 2L);
+        option(CURLOPT_WS_OPTIONS, CURLWS_RAW_MODE);
+        option(CURLOPT_HTTPHEADER, request.get());
+        const auto result = curl_easy_perform(handle.get());
+        long status = 0;
+        check(curl_easy_getinfo(handle.get(), CURLINFO_RESPONSE_CODE, &status), "Read upgrade status");
+        if (status && status != 101) throw TransportError("WebSocket upgrade returned HTTP " + std::to_string(status));
+        check(result, "Connect to room");
+        if (status != 101) throw TransportError("Room did not return a WebSocket upgrade response");
+        check(curl_easy_getinfo(handle.get(), CURLINFO_ACTIVESOCKET, &socket), "Get room socket");
+        if (socket == CURL_SOCKET_BAD) throw TransportError("Room socket unavailable");
+        option(CURLOPT_HTTPHEADER, static_cast<curl_slist*>(nullptr));
+        connection = std::move(handle);
+    }
+
+    void send(std::string text) { send_frame(FrameType::text, std::move(text)); }
+
+    std::optional<std::string> receive(std::chrono::milliseconds timeout) {
+        if (pending.empty()) {
+            const auto deadline = Clock::now() + timeout;
+            size_t count = 0;
+            CURLcode result;
+            // The upgrade or Schannel may already have buffered bytes even when the socket is not readable.
+            while ((result = curl_easy_recv(connection.get(), buffer.data(), buffer.size(), &count)) == CURLE_AGAIN) {
+                if (!wait(POLLRDNORM, deadline)) return {};
+            }
+            check(result, "Receive WebSocket frame");
+            if (!count) throw TransportError("Room closed the connection without a WebSocket Close frame");
+            pending = {buffer.data(), count};
+        }
+        auto frame = reader.consume(pending);
+        if (!frame || frame->type == FrameType::pong) return {};
+        if (frame->type == FrameType::ping) {
+            send_frame(FrameType::pong, std::move(frame->payload));
+            return {};
+        }
+        if (frame->type == FrameType::close) {
+            const auto* code = reinterpret_cast<const unsigned char*>(frame->payload.data());
+            const auto status = frame->payload.size() >= 2 ? code[0] * 256 + code[1] : 1005;
+            send_frame(FrameType::close, "\x03\xe8");
+            throw TransportError("Room closed the connection (WebSocket " + std::to_string(status) + ")");
+        }
+        if (frame->compressed) return inflater.decompress(frame->payload);
+        return std::move(frame->payload);
+    }
+};
+}

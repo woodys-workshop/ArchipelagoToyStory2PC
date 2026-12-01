@@ -1,0 +1,10 @@
+/build/
+__pycache__/
+/*.local.md
+
+/ToyStory2AP.ini
+/ToyStory2AP (*).ini
+/scripts/ToyStory2AP/
+/*.yaml
+/packets.json
+/*.apworld

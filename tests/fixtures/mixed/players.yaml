@@ -1,0 +1,20 @@
+name: Buzz
+game: Toy Story 2
+Toy Story 2:
+  game_mode: linear
+  coinsanity: true
+  coinsanity_checks_bundle_size: 5
+  coinsanity_received_bundle_size: 10
+  hamm_checks: shopsanity
+  hamm_shop_items: 3
+  rexsanity: hide_n_seek
+  boss_souls: true
+  require_final_showdown_souls: true
+  require_woody_jessie_souls: both
+  race_missions: true
+  race_mission_pool: 3
+  race_missions_required: 2
+---
+name: Finder
+game: ChecksFinder
+ChecksFinder: {}

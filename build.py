@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Build the x86 ASI and player ZIP with clang-cl and an xwin SDK, or in an x86 MSVC prompt."""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from tools.build_curl import SYSTEM_LIBS, build_curl, build_zlib
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / "build"
+
+
+def package_player(archive, entries):
+    # Read every input before opening the ZIP, so that a missing one leaves the previous ZIP in place.
+    members = [(name, path.read_bytes()) for name, path in entries]
+    with zipfile.ZipFile(archive, "w") as package:
+        for name, data in members:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            package.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sdk", nargs="?" if os.name == "nt" else None, type=Path, metavar="SDK_DIR",
+                        help="x86 xwin SDK directory (omit in an x86 Native Tools Command Prompt for Visual Studio)")
+    parser.add_argument("--apworld", type=Path, metavar="PATH", default=ROOT / "toystory2.apworld",
+                        help="local Toy Story 2 APWorld (default: toystory2.apworld in the repository root)")
+    parser.add_argument("--curl-archive", type=Path, help="local pinned curl release ZIP for an offline build")
+    parser.add_argument("--zlib-archive", type=Path, help="local pinned zlib release ZIP for an offline build")
+    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel compilations")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("jobs must be positive")
+    sdk = args.sdk.resolve() if args.sdk else None
+
+    generated = BUILD / "generated"
+    for tool, header in (("convert-rex.py", "rex_placements.inc"), ("convert-routes.py", "skip_video_routes.inc")):
+        result = subprocess.run([sys.executable, ROOT / "tools" / tool, args.apworld, generated / header])
+        if result.returncode:
+            parser.exit(result.returncode, f"Cannot generate {header}\n")
+
+    try:
+        curl_include, curl_library = build_curl(sdk, args.jobs, args.curl_archive)
+        zlib_include, zlib_library = build_zlib(sdk, args.jobs, args.zlib_archive)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Cannot build static dependencies: {error}\n")
+
+    scripts = BUILD / "scripts"
+    objects = BUILD / "obj"
+    scripts.mkdir(parents=True, exist_ok=True)
+    objects.mkdir(exist_ok=True)
+    output = scripts / "ToyStory2AP.asi"
+
+    flags = ["/nologo", "/std:c++17", "/EHsc", "/MT", "/O2", "/utf-8", "/DNDEBUG", "/DNOMINMAX=",
+             "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0602", "/DCURL_STATICLIB",
+             f"/I{ROOT / 'third_party'}", f"/I{generated}", f"/I{curl_include}", f"/I{zlib_include}"]
+    link_flags = ["/nologo", "/dll", "/machine:x86", "/incremental:no", "/opt:ref", "/opt:icf", f"/out:{output}"]
+    if sdk is None:
+        compiler = ["cl", *flags]
+        linker = ["link", *link_flags]
+        rc = ["rc"]
+    else:
+        compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/X", *flags]
+        for include in ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um"):
+            compiler += ["/imsvc", str(sdk / include)]
+        linker = ["lld-link", *link_flags, "/noimplib", "/timestamp:0"]
+        for library in ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86"):
+            linker.append(f"/libpath:{sdk / library}")
+        rc = ["llvm-rc", "/I", sdk / "sdk/include/um", "/I", sdk / "sdk/include/shared"]
+
+    resource = objects / "version.res"
+    version_header = (ROOT / "src/version.h").read_text(encoding="ascii")
+    version = re.search(r'^#define TS2AP_VERSION "(\d+\.\d+\.\d+)"$', version_header, re.MULTILINE)
+    if not version:
+        parser.error('expected TS2AP_VERSION in src/version.h to be "MAJOR.MINOR.PATCH"')
+    subprocess.run([*rc, "/d", f"TS2AP_VERSION_NUMBERS={version.group(1).replace('.', ',')},0", "/fo", resource, "version.rc"],
+                   cwd=ROOT / "src", check=True)
+
+    def compile_source(source):
+        obj = objects / (source.stem + ".obj")
+        print(f"Compiling {source.name}", flush=True)
+        subprocess.run([*compiler, "/c", source.relative_to(ROOT), f"/Fo{obj}"], cwd=ROOT, check=True)
+        return obj
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        compiled = list(pool.map(compile_source, sorted((ROOT / "src").glob("*.cpp"))))
+    subprocess.run([*linker, *compiled, resource, curl_library, zlib_library, *SYSTEM_LIBS,
+                    "kernel32.lib", "user32.lib", "gdi32.lib", "shell32.lib"], cwd=ROOT, check=True)
+    config = shutil.copyfile(ROOT / "scripts/ToyStory2AP.ini", scripts / "ToyStory2AP.ini")
+    archive = BUILD / "ToyStory2AP.zip"
+    package_player(archive, [("scripts/ToyStory2AP.asi", output), ("scripts/ToyStory2AP.ini", config)])
+    print(f"Built {output}\nPackaged {archive}")
+
+
+if __name__ == "__main__":
+    main()

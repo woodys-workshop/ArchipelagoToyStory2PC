@@ -1,0 +1,54 @@
+from importlib import import_module
+from io import BytesIO
+from pathlib import Path
+import sys
+import unittest
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+converter = import_module("convert-routes")
+
+
+class VideoRoutesTest(unittest.TestCase):
+    def test_lookup_names_and_tier_order(self):
+        with ZipFile(BytesIO(), "w") as world:
+            world.writestr("toystory2/logic_data.py", '''ALL_LOCATIONS: list = [
+    Loc("Prize", "Barn", "Base AP", 0, None, "", "", "", "Jump", "", "Grab", "", "", "Soul of Chick"),
+    Loc("Prize alias", "Barn", "Base AP", 0, None, "", "", "", "", "", "", "", ""),
+    Loc("Unmapped", "Barn", "Base AP", 0, None, "", "", "", "", "", "", "", ""),
+]''')
+            world.writestr("toystory2/rex_spots.py", '''REX_SPOTS: dict = {"Barn": [
+    RexSpot(1, "Aisle", "Walk", "Push", "Jump", "Spin", "Soul of Rex and Soul of Lock"),
+    RexSpot(2, "Aisle", "(always)", "", "", ""),
+]}''')
+            world.writestr("toystory2/souls.py", '''SOUL_PREFIX = "Soul of "
+GROUP_OPTION = {NPC: "npc_souls", TOY: "missing_toy_souls", LOCK: "lock_souls"}
+SOULS: list = [Soul("Chick", TOY), Soul("Lock", LOCK), Soul("Rex", NPC)]''')
+            world.writestr("toystory2/sheet_names.py", '''SHEET_NAME: dict = {
+    "Prize": 'Shared "🚀"', "Prize alias": 'Shared "🚀"',
+    "Barn - Talk to Rex - Hiding Spot 2": "Sheet override",
+}''')
+            world.writestr("toystory2/skip_videos.py", '''SHEET_CSV: dict = {
+    "Hard": "https://s/h", "Easy": "https://s/e", "Insane": "https://s/i", "Base": "https://s/b",
+}''')
+            text = converter.header(world)
+
+        self.assertEqual(text.split("\n", 1)[1], r'''constexpr VideoRoute video_routes[] = {
+    {"Prize", "Shared \"🚀\"", "Barn", {"Jump", "", "Grab", ""}, {{"Soul of Chick", "missing_toy_souls"}}},
+    {"Prize alias", "Shared \"🚀\"", "Barn", {"", "", "", ""}, {}},
+    {"Unmapped", "Unmapped", "Barn", {"", "", "", ""}, {}},
+    {"Barn - Talk to Rex - Hiding Spot 1", "Talk to Rex - Barn - Hiding Spot 1", "Barn", {"Walk", "Push", "Jump", "Spin"}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
+    {"Barn - Talk to Rex - Hiding Spot 2", "Sheet override", "Barn", {"(always)", "", "", ""}, {}},
+};
+
+constexpr const char* video_sheet_urls[] = {
+    "https://s/b",
+    "https://s/e",
+    "https://s/h",
+    "https://s/i",
+};
+''')
+
+
+if __name__ == "__main__":
+    unittest.main()

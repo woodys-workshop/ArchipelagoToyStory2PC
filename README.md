@@ -1,0 +1,62 @@
+# Archipelago for Toy Story 2 PC
+
+`ToyStory2AP.asi` is a native 32-bit [Archipelago](https://archipelago.gg/) client for the original Windows edition of *Toy Story 2: Buzz Lightyear to the Rescue!* It uses the same `Toy Story 2` game name, item IDs and location IDs as the PS1 client to be fully cross-compatible.
+
+## Installation
+
+1. Make sure [ToyStory2Fix](https://github.com/cheeseandcereal/ToyStory2Fix/releases) is installed.
+2. Use the PC client packaged with the [Toy Story 2 APWorld](https://github.com/woodys-workshop/Archipelago-Toy-Story-2) that generated your room. Copy `ToyStory2AP.asi` and `ToyStory2AP.ini` into the game's `scripts/` folder.
+3. Edit `scripts/ToyStory2AP.ini`. Under `[Archipelago]`, set `Enabled=true`, `Server` to your room address including its port, and `Slot` to your case-sensitive slot name. Set `Password` if the room requires one. Save the file, launch the game and wait for **Start AP** on the title menu.
+
+## Compatibility
+
+The ASI targets Windows 8 or newer and is tested with the `dsound.dll` loader distributed with [ToyStory2Fix](https://github.com/cheeseandcereal/ToyStory2Fix). It recognizes the original Czech, Danish, Dutch, Finnish, French, German, Italian, Norwegian, Polish, Russian, Spanish, Swedish, UK and US executables. See [PC game symbols](docs/symbols.md) for how to verify and update regional addresses.
+
+The [INI parser](src/config.cpp) accepts `Enabled`, `Server`, `Slot` and `Password` under `[Archipelago]`; the seed and gameplay options come from the room. See the [shipped INI](scripts/ToyStory2AP.ini) for the supported `[Client]` settings.
+
+See [APWorld rules and shared progress](docs/parity.md) for native check triggers, save journals and server storage keys, and [Souls and Rex](docs/souls.md) for actor identification and placement.
+
+## Build
+
+Use Python 3.10+, CMake 3.18+ and Ninja. Place `toystory2.apworld` in the repository root or pass `--apworld PATH` to the build. From the repository root:
+
+- **Windows:** In an x86 Native Tools Command Prompt for Visual Studio, run `python build.py`.
+- **Cross-compiling with LLVM:** Prepare the x86 MSVC and Windows SDK with [xwin](https://github.com/Jake-Shadle/xwin): `xwin --arch x86 splat --output /path/to/sdk`. Run `python3 build.py /path/to/sdk`. The SDK directory must contain `crt/` and `sdk/`. Use `clang-cl` compatible with the selected MSVC STL headers, plus `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.
+
+The build compiles the APWorld's Rex placements and route rules into the ASI. It also verifies and statically links [curl and zlib](tools/build_curl.py). For offline builds, cache their source ZIPs in `build/curl/` and `build/zlib/` or pass `--curl-archive PATH --zlib-archive PATH`.
+
+Outputs are `build/scripts/ToyStory2AP.asi` and `build/ToyStory2AP.zip`.
+
+## Tests
+
+On a POSIX host with Python 3.10+, a C++17 compiler and zlib development headers and library, run `python3 tests/run.py`. The offline suite uses bundled fixtures and needs no game, room or Windows SDK. Run `python3 tests/run.py --apworld toystory2.apworld` to check the APWorld contract, generate the command route table and test level selection, Souls and Rex placements against that archive.
+
+Separate Win32 tests cover [INI parsing](tests/config.cpp), the [room worker](tests/network.cpp), [hook installation](tests/startup.cpp) and the [command window](tests/video_panel.cpp).
+
+## Checking APWorld changes
+
+1. Run `python3 tests/contract.py toystory2.apworld`. If the catalog changed, review the changes and update `checksum` and `catalog_hash` in [src/network.cpp](src/network.cpp) using the values computed by the [contract checker](tests/contract.py). Build with the local APWorld and install the same archive in Archipelago (`custom_worlds/` in a writable installation).
+2. From the repository root, generate the [solo](tests/fixtures/solo/players.yaml) and [mixed](tests/fixtures/mixed/players.yaml) rooms with the seeds recorded in the [slot data fixtures](tests/fixtures/slot-data.json):
+
+   ```sh
+   ap=/absolute/path/to/Archipelago
+   rooms=$(mktemp -d)
+   export PYTHONHASHSEED=0
+   "$ap/ArchipelagoGenerate" --seed 20261128 --player_files_path "$PWD/tests/fixtures/solo" --outputpath "$rooms/solo"
+   "$ap/ArchipelagoGenerate" --seed 20261129 --player_files_path "$PWD/tests/fixtures/mixed" --outputpath "$rooms/mixed"
+   ```
+
+3. Host each ZIP with network logging, for example `"$ap/ArchipelagoServer" "$rooms/solo"/AP_*.zip --host 127.0.0.1 --log_network`. Connect to the solo room as `SoloBuzz` and to the mixed room as `Buzz`. The native client requests both slot data and the Toy Story 2 `DataPackage`; the server logs its replies as JSON arrays after `Outgoing message:`.
+4. In the fixture, set `solo` to `SoloBuzz`'s `Connected.slot_data`. For `mixed_changes`, keep only the top-level fields in `Buzz`'s `Connected.slot_data` that differ from `solo`, including their complete values. Save a Toy Story 2 `DataPackage` reply as `packets.json`: it contains the IDs the room actually registered. Run the suite, compare the checker's reconstructed catalog with that packet, and check the coin placements against the game's `data` directory:
+
+   ```sh
+   python3 tests/run.py --apworld toystory2.apworld
+   python3 tests/contract.py toystory2.apworld --packets packets.json
+   python3 tools/generate_coin_map.py toystory2.apworld /path/to/game/data --check
+   ```
+
+   Omit `--check` to regenerate [src/coin_map.hpp](src/coin_map.hpp).
+
+## License
+
+The native client's original code and documentation are licensed under the [MIT License](LICENSE). APWorld-derived material and third-party components retain their own terms.

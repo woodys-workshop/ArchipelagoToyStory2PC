@@ -1,0 +1,120 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["capstone==5.0.9", "pefile==2024.8.26"]
+# ///
+"""Verify the souls/Rex calls and stage identities against the regional PC executables."""
+
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from generate_regions import ROOT, add_inputs, originals, require, u32
+from symbol_names import TABLE, pin
+
+
+def check_build(original):
+    sym = original.symbols
+    name = original.region
+
+    def site(caller, offset, target, back, pattern):
+        start = original.unique(pattern)
+        address = sym[caller] + offset
+        require(start + back == address and original.owner(address) == caller and original.target(address) == sym[target],
+                f"{name}: changed {caller} -> {target}")
+        ins = list(original.cs.disasm(original.at(start, len(pattern.split())), start))
+        require(any(i.address == address and i.mnemonic == "call" and i.size == 5 for i in ins),
+                f"{name}: {target} call is not an instruction boundary")
+        require([i for i in original.calls_to(sym[target]) if original.owner(i) == caller] == [address],
+                f"{name}: ambiguous {target} call in {caller}")
+        return address
+
+    cull = site("Toy2::Game::UpdateActors", 0xfc, "Toy2::Camera::CullActors", 16,
+                "68 ? ? ? ? 89 1C BD ? ? ? ? 89 6C BC 18 E8 ? ? ? ? A1 ? ? ? ? 83 C4 04 83 F8 0A")
+    require(u32(original.at(cull - 16, 5), 1) == sym["Toy2::Camera::g_activeCameraTransform"], f"{name}: cull camera")
+    require(u32(original.at(cull - 11, 7), 3) == sym["Toy2::Actor::g_activeActors"], f"{name}: cull actor list")
+    reject = original.unique("8B CA 81 E1 00 20 00 00 66 85 C9 75 ? 83 CA 02 66 89 50 40")
+    require(original.owner(reject) == "Toy2::Game::UpdateActors", f"{name}: inactive flag")
+    dest = reject + 13 + int.from_bytes(original.at(reject + 12, 1), "little", signed=True)
+    require(original.at(dest, 2) == b"\x89\xae" and u32(original.at(dest, 6), 2) == sym["Toy2::Actor::g_activeActors"],
+            f"{name}: inactive actor removal")
+
+    stage = site("Toy2::Game::MainLoop", 0x1a1, "Toy2::HandleLevelInteractions", 7,
+                 "8B 0D ? ? ? ? 51 E8 ? ? ? ? 83 C4 04 E8 ? ? ? ? 66 89 3D ? ? ? ?")
+    require(u32(original.at(stage - 7, 6), 2) == sym["Toy2::g_levelFileIndex"] and original.target(stage + 8) == sym["Toy2::Lighting::UpdateBuzzLight"],
+            f"{name}: level argument or continuation")
+    camera = site("Toy2::Game::MainLoop", 0x152, "Toy2::Cutscene::Update", 5,
+                  "E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? 83 C4 08")
+    require(original.target(camera - 5) == sym["Toy2::Shadow::ResetShadowCount"] and
+            original.target(camera + 10) == sym["Toy2::Buzz::HandleGameplay"], f"{name}: cutscene call order")
+    update, = (p for p in original.calls_to(sym["Toy2::Game::UpdateActors"]) if original.owner(p) == "Toy2::Game::MainLoop")
+    require(camera + 10 < update < stage, f"{name}: camera and platform movement must precede actor culling and level interactions")
+    floor = original.unique("8D 14 8D ? ? ? ? 52 E8 ? ? ? ? 8B 0F 83 C4 08 8D 14 89 C1 E2 03 2B D1 89 04 95 ? ? ? ?")
+    actor_base = sym["Toy2::g_levelActors"]
+    require(original.owner(floor) == "Toy2::Cutscene::Update" and original.target(floor + 8) == sym["Nu3D::Collision::GetGroundHeight"] and
+            u32(original.at(floor, 33), 3) == actor_base and u32(original.at(floor, 33), 29) == actor_base + 4,
+            f"{name}: dialogue must snap the selected actor's Y to the floor query result")
+    no_floor = original.unique("C7 40 04 00 00 00 80 66 C7 05 ? ? ? ? 00 10")
+    require(original.owner(no_floor) == "Nu3D::Collision::ResolveGroundCeiling", f"{name}: missing no-ground Y sentinel")
+    site("Toy2::Actor::RotatingHint", 0x180, "Toy2::Dialogue::Begin", 13,
+         "8B 4C 24 14 6A FF 6A 00 6A FF 50 51 55 E8 ? ? ? ? 83 C4 18 5F 5E 5D C3")
+
+    busy = original.unique("8B 54 24 0C 89 35 ? ? ? ? A3 ? ? ? ? A1 ? ? ? ? 33 F6 89 15 ? ? ? ? 3B C6 89 15 ? ? ? ? 89 0D ? ? ? ? 0F 85 ? ? ? ?")
+    script = sym["Toy2::Dialogue::g_dialogueScript"]
+    operands = [u32(original.at(busy + i, 4), 0) for i in (6, 11, 16, 24, 32, 38)]
+    require(original.owner(busy) == "Toy2::Dialogue::Begin" and
+            operands == [script + 4, script + 52, sym["Renderer::g_enableCinematicBars"], script + 24, script + 48, script + 40],
+            f"{name}: native dialogue camera operands must be written before the busy return")
+
+    source = (ROOT / "src/souls.cpp").read_text(encoding="utf-8")
+    scenes = {int(f): (int(s), int(r)) for f, s, r in re.findall(r"\{(\d+),(\d+),(\d+),\d+,\{", source)}
+    levels = ["Toy2::AndysHouse::Interactions", "Toy2::AndysNeighborhood::Interactions", "Toy2::ConstructionYard::Interactions",
+              "Toy2::AlleysAndGullies::Interactions", "Toy2::AlsToyBarn::Interactions", "Toy2::AlsSpaceLand::Interactions",
+              "Toy2::ElevatorHop::Interactions", "Toy2::AlsPenthouse::Interactions", "Toy2::AirportInfiltration::Interactions",
+              "Toy2::TarmacTrouble::Interactions"]
+    hints = original.calls_to(sym["Toy2::Actor::RotatingHint"])
+    require(len(hints) == len(scenes) == len(levels) == 10, f"{name}: expected ten Rex actors")
+    owners = dict(zip(sorted(scenes), levels, strict=True))
+    for file, level in owners.items():
+        address, = (p for p in hints if original.owner(p) == level)
+        slot, record = scenes[file]
+        require(original.at(address - 9, 1) == b"\x68" and original.at(address - 4, 4) == bytes([0x6a, record, 0x6a, slot]),
+                f"{name}: wrong Rex slot or dialogue path in {level}")
+
+    # The house fight starts in the Tin Robot's own AI. The other nine have a separate arena state.
+    arenas = source.split("constexpr Arena arenas[] = {", 1)[1].split("};", 1)[0]
+    progress = re.findall(r'\{(?:\d+,(?:nullptr|"([\w:]+)"))?\}', arenas)
+    gates = {file: gate for file, gate in enumerate(progress) if gate}
+    require(len(gates) == 9, f"{name}: expected nine separate miniboss arena states")
+    for file, gate in gates.items():
+        ptr = re.escape(struct.pack("<I", sym[gate]))
+        store = rb"(?:\xc7\x05" + ptr + rb"\x01\x00\x00\x00|\x89[\x1d\x35]" + ptr + rb")"
+        matches = [original.base + original.text_rva + m.end() for m in re.finditer(store + rb"(?=\xe8)", original.code)]
+        entry, = (site for site in matches if original.target(site) == sym["Toy2::Dialogue::Begin"])
+        owner = original.owner(entry)
+        require(owner == owners[file], f"{name}: wrong arena state at {gate}")
+        args = {"Toy2::AlsToyBarn::Interactions": (9, b"\x6a\x05\x56"), "Toy2::AlsSpaceLand::Interactions": (14, b"\x6a\x11\x6a\x28")}.get(owner)
+        if args:
+            hint, = (p for p in hints if original.owner(p) == owner)
+            distance, pushes = args
+            require(hint < entry and original.at(entry - distance, len(pushes)) == pushes, f"{name}: overlapping Rex and arena dialogue order or actor/record")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_inputs(parser)
+    args = parser.parse_args()
+    try:
+        args.commit = args.commit or pin((ROOT / TABLE).read_text(encoding="utf-8"))[0]
+        for entry, original in originals(args):
+            check_build(original)
+            print(original.region, entry["exe_sha256"], "4 hook sites, 10 Rex callers, 9 arena states, 2 shared arena intros, dialogue busy guard and actor floor snap")
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Soul regional check failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
