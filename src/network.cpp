@@ -137,6 +137,7 @@ struct Room {
     bool needs_password = false, catalog = false, live = false, syncing = false, checked_on_connect = false;
     // marker: the random ID that the first PC client of this slot stored in the room. It identifies the room instance.
     std::string marker_key, coins_key, shortcuts_key, rex_hints_key, status_key, marker;
+    std::string feed_key;
     std::set<std::string> requested_games;
     std::map<std::string, std::map<Id, std::string>> foreign_items;
     std::set<Id> requested_scouts;
@@ -153,6 +154,7 @@ struct Room {
     size_t foreign_names = 0;
     Json remote_coins = Json::object();
     Json rex_hints = Json::object();
+    int remote_feed = -1, sent_feed = -1; // At most one feed replace awaits a SetReply.
     int remote_shortcuts = 0;
     bool remote_goal = false, storage_read = false;
     double own_death = 0; // The room echoes this client's DeathLink.
@@ -246,6 +248,8 @@ struct Room {
             keys.push_back(rex_hints_key);
         }
         Json notify{{"cmd", "SetNotify"}, {"keys", keys}};
+        feed_key = "ts2_item_feed_" + suffix;
+        keys.push_back(feed_key); // Without a subscription, only our own feed writes can trigger a SetReply here.
         keys.push_back("_read_item_name_groups_Toy Story 2");
         keys.push_back("_read_location_name_groups_Toy Story 2");
         socket.send(Json::array({std::move(notify), {{"cmd", "Get"}, {"keys", keys}}}).dump());
@@ -387,7 +391,18 @@ struct Room {
             mask = (mask.is_null() ? 0 : number(mask, 0, all_shortcuts)) | remote_shortcuts;
         }
         if (!rex_hints.empty()) target.local["rex_hints"].update(rex_hints);
+        if (remote_feed >= 0) {
+            target.local["feed_mode"] = remote_feed;
+            if (sent_feed < 0 && target.local.value("pending_feed_mode", -1) == remote_feed)
+                target.local.erase("pending_feed_mode");
+        }
         target.finished |= remote_goal;
+    }
+
+    void merge_live_storage() const { // world_mutex held
+        const int previous = feed_mode(world);
+        merge_storage(world);
+        if (feed_mode(world) != previous) reset_item_feed();
     }
 
     void read_command_groups(const Json& value, const Names& catalog, CommandRoom::Groups& dest) {
@@ -430,6 +445,9 @@ struct Room {
             for (const auto& [level, spot] : staged.options.at("rex_spots").items()) {
                 if (value.contains(level)) rex_hints[level] = spot;
             }
+        } else if (key == feed_key) {
+            remote_feed = in_range(value, 0, 3) ? value.get<int>() : -1;
+            if (sent_feed == remote_feed) sent_feed = -1;
         } else if (key == status_key) {
             remote_goal |= !value.is_null() && number(value, 0, status_goal) == status_goal;
             if (!live) command_room->lobby_ready = value == status_ready;
@@ -464,7 +482,7 @@ struct Room {
         }
         if (live) {
             std::lock_guard lock(world_mutex);
-            merge_storage(world);
+            if (world.online) merge_live_storage();
         }
     }
 
@@ -511,7 +529,7 @@ struct Room {
             acknowledge(world, staged.checked_ids);
             world.receipts = std::move(next.receipts);
             world.inventory = std::move(next.inventory);
-            merge_storage(world);
+            merge_live_storage();
             permission.check();
             world.command_room = command_room;
             world.online = true;
@@ -727,7 +745,6 @@ struct Room {
         }
     }
 
-    // The queue holds only packets built by World::scout, World::publish, F8 chat, /ready and a local death.
     void outbound(Json p) {
         const auto& cmd = p.at("cmd");
         if (cmd == "LocationScouts") {
@@ -818,6 +835,14 @@ struct Room {
             }
             // Keep in-flight packets in the bounded queue so later publications can coalesce with them.
             queued = world.outgoing;
+            const int mode = local.value("pending_feed_mode", -1);
+            if (mode >= 0 && sent_feed < 0 && world.local.value("pending_feed_mode", -1) == mode) {
+                if (mode == remote_feed) world.local.erase("pending_feed_mode");
+                else {
+                    sent_feed = mode;
+                    queued.push_back(set_value(feed_key, 3, "replace", mode, true));
+                }
+            }
         }
         for (const auto& packet : queued) {
             outbound(packet);

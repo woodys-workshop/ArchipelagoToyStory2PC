@@ -29,6 +29,7 @@ Each profile records spent one-shots before applying their effects. A crash betw
 | `ts2_coins_<team>_<slot>_<seed>` | Merge `<level>:<source>` keys with value `1` using `update`. Regular levels are zero-based, sources one-based. Individual Coinsanity checks use location IDs instead. |
 | `ts2_shortcuts_<team>_<slot>_<seed>` | With `remembered_shortcuts` enabled, merge bits with `or`: bit 0 is the Neighborhood rope, 1-3 the Construction Yard lift switches, and 4-6 Elevator Hop's fans and power. PC also restores the Space Land arcade cup (bit 7) and the six Penthouse cannons (bits 8-13). PS1 ignores those bits and preserves them on write. |
 | `ts2_rex_hints_<team>_<slot>` | Merge level names and their generated spot numbers using `update`. A revealed spot does not check the Rex conversation. |
+| `ts2_item_feed_<team>_<slot>_<seed>` | A menu choice replaces the stored mode: 0 Off, 1 Sent, 2 Received, 3 Both. With no saved choice, the feed uses the room's `on_screen_item_feed`: Both in 4.0.1, the YAML setting in 4.0.0. |
 | `ts2_current_level_<slot>` | Publish the canonical English level name, `Bosses` for boss stages, or `Level Select` in the menus. |
 
 ## Checking the APWorld contract

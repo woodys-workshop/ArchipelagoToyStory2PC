@@ -11,6 +11,7 @@ Toy Story 2:
   boss_souls: true
   require_final_showdown_souls: true
   require_woody_jessie_souls: both
+  omit_souls: [Zurg, Hamm, Stinky Pete, Jessie]
   race_missions: true
   race_mission_pool: 3
   race_missions_required: 2

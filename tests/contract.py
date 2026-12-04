@@ -21,7 +21,7 @@ PACKAGE_CHECKSUM, CATALOG_HASH = re.findall(r'^constexpr char (?:checksum|catalo
 MISSION_CATEGORIES = ("race", "hamm", "boss", "hidden", "missing_toys", "potato_head")
 GENERATED = {
     "coin_totals", "coin_wallet", "hamm_shop_prices", "rex_spots", "music_normal_map",
-    "missions", "mission_required", "seed_name",
+    "missions", "mission_required", "on_screen_item_feed", "seed_name",
 }
 YAML_ONLY = {
     "start_inventory_from_pool", "coin_total_random_min", "coin_total_random_max", "local_filler",
@@ -54,17 +54,17 @@ def assignments(node):
 
 
 def read_modules(path):
-    with open_apworld(path) as archive:
+    with open_apworld(path) as (archive, version):
         modules = {name: ast.parse(archive.read(f"toystory2/{name}.py")) for name in
                    ("__init__", "items", "locations", "logic_data", "missions", "options", "souls")}
     world = next(node for node in modules["__init__"].body if getattr(node, "name", None) == "ToyStory2World")
-    return modules, world
+    return modules, world, version
 
 
-def read_options(module, world):
+def read_options(module, world, version):
     toggle = {"default": 0, "option_false": 0, "option_true": 1}
     types = {"Toggle": toggle, "DefaultOnToggle": {**toggle, "default": 1}, "Range": {},
-             "Choice": {}, "StartInventoryPool": {"default": {}}}
+             "Choice": {}, "StartInventoryPool": {"default": {}}, "OptionSet": {"default": []}}
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef) and stmt.bases[0].id in types:
             attrs = {name: ast.literal_eval(expr) for name, expr in assignments(stmt).items()
@@ -82,14 +82,21 @@ def read_options(module, world):
     options = {n.target.id: types[n.annotation.id] for n in cls.body if isinstance(n, ast.AnnAssign)}
     func = next(node for node in world.body if getattr(node, "name", None) == "fill_slot_data")
     output = next(node.value for node in func.body if isinstance(node, ast.Return))
-    keys = {key.value for key in output.keys if key is not None}
+    fields = {key.value: value for key, value in zip(output.keys, output.values) if key is not None}
+    keys = set(fields)
     mission_fields = output.values[output.keys.index(None)]
     suffixes = ast.literal_eval(mission_fields.generators[1].iter)
     keys.update(f"{cat}_{suffix}" for cat in MISSION_CATEGORIES for suffix in suffixes)
+    if not isinstance(version, str):
+        raise ValueError("expected a world_version string in the APWorld manifest")
+    has_omissions = tuple(map(int, version.split("."))) >= (4, 0, 1)
+    equal(f"APWorld {version} omit_souls option", "omit_souls" in options, has_omissions)
+    if has_omissions:
+        equal("generated on_screen_item_feed", ast.unparse(fields["on_screen_item_feed"]), "3")
     equal("declared YAML options (including AP start_inventory_from_pool)", len(options), 103)
-    equal("slot_data keys", len(keys), 96)
+    equal("slot_data keys", len(keys), 97 if has_omissions else 96)
     equal("YAML inputs absent from slot_data", set(options) - keys, YAML_ONLY)
-    equal("additional slot_data keys", keys - set(options), GENERATED)
+    equal("additional slot_data keys", keys - set(options), GENERATED if has_omissions else GENERATED - {"on_screen_item_feed"})
     return options, keys
 
 
@@ -234,21 +241,47 @@ def active_locations(sd, loc_ids, fixed, coins):
     return {loc_ids[name] for name in names}
 
 
-def check_packets(path, keys, package, fixed, coins):
-    packets = json.loads(path.read_text(encoding="utf-8"))
+def check_slot_data(sd, keys, item_ids):
+    equal("slot_data keys", set(sd), keys)
+    mode = sd["on_screen_item_feed"]
+    if type(mode) is not int or mode not in range(4):
+        raise ValueError("on_screen_item_feed must be an integer from 0 to 3")
+    if "omit_souls" in keys:
+        equal("generated on_screen_item_feed", mode, 3)
+        names = sd["omit_souls"]
+        if not isinstance(names, list) or not all(isinstance(n, str) and "Soul of " + n in item_ids for n in names):
+            raise ValueError("omit_souls must be a list of bare soul names from the item catalog")
+        equal("sorted unique omit_souls", names, sorted(set(names)))
+
+
+def check_packets(packets, keys, package, fixed, coins):
     if isinstance(packets, dict):
         packets = [packets]
     checked = 0
+    item_ids = package["item_name_to_id"]
+    omitted = []
     for packet in packets:
-        if packet["cmd"] == "Connected":
+        if packet["cmd"] == "RoomInfo":
+            omitted = []
+        elif packet["cmd"] == "Connected":
+            omitted = []
+            if "slot_info" in packet and packet["slot_info"][str(packet["slot"])]["game"] != GAME:
+                continue
+            if "slot_data" not in packet:
+                continue
             sd = packet["slot_data"]
-            equal("slot_data keys", set(sd), keys)
+            check_slot_data(sd, keys, item_ids)
+            omitted = sd.get("omit_souls", [])
             expected = active_locations(sd, package["location_name_to_id"], fixed, coins)
             active = packet["missing_locations"] + packet["checked_locations"]
             equal("active ID count including both lists", len(active), len(expected))
             equal("active IDs", set(active), expected)
             print(f"Connected: {len(active)} active locations, {len(packet['checked_locations'])} checked")
             checked += 1
+        elif packet["cmd"] == "ReceivedItems" and omitted and packet["index"] == 0:
+            starts = {r["item"] for r in packet["items"] if r["location"] == -2 and r["player"] == 0}
+            missing = [name for name in omitted if item_ids["Soul of " + name] not in starts]
+            equal("omitted souls without starting receipts", missing, [])
         elif packet["cmd"] == "DataPackage" and GAME in packet["data"]["games"]:
             actual = packet["data"]["games"][GAME]
             equal("reported DataPackage checksum", actual["checksum"], PACKAGE_CHECKSUM)
@@ -266,8 +299,13 @@ def check_fixtures(options, keys, package, fixed, coins):
     unrolled = keys.intersection(options) - {"starting_levels", "pizza_planet_token_pool"}
     for name in unrolled:
         equal(f"solo fixture default for {name}", solo[name], options[name]["default"])
-    for sd, count in ((solo, 118), ({**solo, **fixtures["mixed_changes"]}, 320)):
-        equal("fixture slot_data keys", set(sd), keys)
+    mixed = {**solo, **fixtures["mixed_changes"]}
+    if "omit_souls" in keys:
+        equal("mixed fixture effective omit_souls", mixed["omit_souls"], ["Jessie", "Stinky Pete", "Zurg"])
+    for sd, count in ((solo, 118), (mixed, 320)):
+        if "omit_souls" not in keys:
+            sd.pop("omit_souls")
+        check_slot_data(sd, keys, package["item_name_to_id"])
         active = active_locations(sd, package["location_name_to_id"], fixed, coins)
         equal(f"{sd['seed_name']} active locations", len(active), count)
 
@@ -276,25 +314,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="path to the local Toy Story 2 APWorld")
     parser.add_argument("--list", choices=("items", "locations", "options"), help="print the complete selected inventory")
-    parser.add_argument("--packets", type=Path, help="check a JSON Connected or DataPackage packet, or an array of them")
+    parser.add_argument("--packets", type=Path,
+                        help="check JSON Connected or DataPackage packets, including full ReceivedItems histories with starting inventory")
     args = parser.parse_args()
     try:
-        modules, world = read_modules(args.archive)
-        options, keys = read_options(modules["options"], world)
+        modules, world, version = read_modules(args.archive)
+        options, keys = read_options(modules["options"], world, version)
         package, fixed, coins = read_registry(modules, world)
         check_fixtures(options, keys, package, fixed, coins)
-        print(f"{args.archive}: 152 items, 1978 locations, 96 slot_data keys")
+        print(f"{args.archive}: 152 items, 1978 locations, {len(options)} declared YAML options, {len(keys)} slot_data keys")
         print("Room fixtures: 118 solo and 320 mixed-slot locations")
         print(f"DataPackage checksum: {PACKAGE_CHECKSUM}")
         if args.list == "options":
             for name, spec in options.items():
                 print(f"{name}: {json.dumps(spec)}" + (" [YAML only]" if name in YAML_ONLY else ""))
-            print("Additional slot_data keys:", ", ".join(sorted(GENERATED)))
+            print("Additional slot_data keys:", ", ".join(sorted(keys - set(options))))
         elif args.list:
             for name, code in sorted(package[args.list[:-1] + "_name_to_id"].items(), key=lambda kv: kv[1]):
                 print(code, name, sep="\t")
         if args.packets:
-            check_packets(args.packets, keys, package, fixed, coins)
+            packets = json.loads(args.packets.read_text(encoding="utf-8"))
+            check_packets(packets, keys, package, fixed, coins)
     except (BadZipFile, KeyError, OSError, ValueError, TypeError) as exc:
         parser.exit(1, f"Contract check failed: {exc}\n")
 

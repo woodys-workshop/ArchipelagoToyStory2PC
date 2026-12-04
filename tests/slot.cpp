@@ -116,8 +116,10 @@ void token_gate_cases(World open, World linear) {
 void option_cases(World solo, const World& mixed) {
     test(solo);
     test(mixed);
-    // Every field in the actual payload is required. Unrelated extra metadata can be ignored.
-    for (const auto& [key, value] : solo.options.items()) {
+    auto legacy = solo;
+    legacy.options.erase("omit_souls");
+    changed(legacy, "/on_screen_item_feed", 0, {});
+    for (const auto& [key, value] : legacy.options.items()) {
         auto missing = solo;
         missing.options.erase(key);
         test(missing, key);

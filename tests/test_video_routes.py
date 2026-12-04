@@ -1,15 +1,34 @@
 from importlib import import_module
 from io import BytesIO
+import os
 from pathlib import Path
 import sys
 import unittest
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from apworld import open_apworld
 converter = import_module("convert-routes")
 
 
 class VideoRoutesTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
+    def test_toy_barn_checkout_base_routes(self):
+        with open_apworld(os.environ["TS2_TEST_APWORLD"]) as (world, version):
+            if version not in ("4.0.0", "4.0.1"):
+                self.skipTest("requires Toy Story 2 4.0.0 or 4.0.1")
+            rules = {key: tiers[0] for key, _, level, tiers, _ in converter.routes(world) if level == "Al's Toy Barn"}
+        alternate = " or (Double Jump and Pole Vault and Rope Sliding)"
+        if version == "4.0.0":
+            alternate += " or (Ledge Grab and Pole Vault and Rope Sliding)"
+        gumball = "(Stomp and Double Jump and Rocket Boots)" + alternate
+        hay_bale = "(Stomp and Double Jump and Rocket Boots and Pole Vault)" + alternate
+        self.assertEqual(rules["Al's Toy Barn - Battery - Gumball Machine"], gumball)
+        for site, count, rule in (("SE Gumball Machines", 3, gumball), ("Hay Bale Ride", 5, hay_bale)):
+            for i in range(1, count + 1):
+                key = f"Al's Toy Barn - Coin - Checkout - {site} #{i}"
+                self.assertEqual(rules[key], rule, key)
+
     def test_lookup_names_and_tier_order(self):
         with ZipFile(BytesIO(), "w") as world:
             world.writestr("toystory2/logic_data.py", '''ALL_LOCATIONS: list = [

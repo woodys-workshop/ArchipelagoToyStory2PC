@@ -18,9 +18,10 @@ HudColor item_color(int flags);
 // Stage the gameplay sprite-flush hook on the game thread during install_frames.
 bool install_overlay(const Game& game, std::string& reason);
 
-// Call with world_mutex held. Select cycles the profile's item feed and clears old items.
+// Call with world_mutex held. A pending choice takes precedence over the stored preference and slot default.
 int feed_mode(const World& state);
-void cycle_item_feed(World& state);
+void set_item_feed(World& state, int mode); // Confirm an explicit menu selection, including a re-selection.
+void reset_item_feed(); // Discard queued items and invalidate delayed deliveries.
 
 // Snapshot before waiting for item names or a journal write. Compare before queuing a delayed item.
 // Read only with world_mutex held.

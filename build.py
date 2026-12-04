@@ -9,12 +9,29 @@ import subprocess
 import sys
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 from pathlib import Path
 
+from tools.apworld import open_apworld
 from tools.build_curl import SYSTEM_LIBS, build_curl, build_zlib
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
+DEFAULT_APWORLD = ROOT / "toystory2.apworld"
+
+
+def generate_headers(generated, version, apworld=None):
+    path = apworld or DEFAULT_APWORLD
+    with open_apworld(path) as (archive, world_version):
+        if world_version != version:
+            mismatch = f"{path}: APWorld {world_version} does not match player {version}"
+            if apworld is None:
+                raise ValueError(f"{mismatch}; use --apworld PATH for an alternate build")
+            print(f"Warning: {mismatch}", file=sys.stderr)
+        generated.mkdir(parents=True, exist_ok=True)
+        for tool, header in (("convert-rex", "rex_placements.inc"), ("convert-routes", "skip_video_routes.inc")):
+            text = import_module(f"tools.{tool}").header(archive)
+            (generated / header).write_text(text, encoding="utf-8", newline="\n")
 
 
 def package_player(archive, entries):
@@ -32,7 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", nargs="?" if os.name == "nt" else None, type=Path, metavar="SDK_DIR",
                         help="x86 xwin SDK directory (omit in an x86 Native Tools Command Prompt for Visual Studio)")
-    parser.add_argument("--apworld", type=Path, metavar="PATH", default=ROOT / "toystory2.apworld",
+    parser.add_argument("--apworld", type=Path, metavar="PATH",
                         help="local Toy Story 2 APWorld (default: toystory2.apworld in the repository root)")
     parser.add_argument("--curl-archive", type=Path, help="local pinned curl release ZIP for an offline build")
     parser.add_argument("--zlib-archive", type=Path, help="local pinned zlib release ZIP for an offline build")
@@ -42,11 +59,16 @@ def main():
         parser.error("jobs must be positive")
     sdk = args.sdk.resolve() if args.sdk else None
 
+    version_header = (ROOT / "src/version.h").read_text(encoding="ascii")
+    match = re.search(r'^#define TS2AP_VERSION "(\d+\.\d+\.\d+)"$', version_header, re.MULTILINE)
+    if not match:
+        parser.error('expected TS2AP_VERSION in src/version.h to be "MAJOR.MINOR.PATCH"')
+    version = match.group(1)
     generated = BUILD / "generated"
-    for tool, header in (("convert-rex.py", "rex_placements.inc"), ("convert-routes.py", "skip_video_routes.inc")):
-        result = subprocess.run([sys.executable, ROOT / "tools" / tool, args.apworld, generated / header])
-        if result.returncode:
-            parser.exit(result.returncode, f"Cannot generate {header}\n")
+    try:
+        generate_headers(generated, version, args.apworld)
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile) as error:
+        parser.exit(1, f"Cannot generate APWorld headers: {error}\n")
 
     try:
         curl_include, curl_library = build_curl(sdk, args.jobs, args.curl_archive)
@@ -78,11 +100,7 @@ def main():
         rc = ["llvm-rc", "/I", sdk / "sdk/include/um", "/I", sdk / "sdk/include/shared"]
 
     resource = objects / "version.res"
-    version_header = (ROOT / "src/version.h").read_text(encoding="ascii")
-    version = re.search(r'^#define TS2AP_VERSION "(\d+\.\d+\.\d+)"$', version_header, re.MULTILINE)
-    if not version:
-        parser.error('expected TS2AP_VERSION in src/version.h to be "MAJOR.MINOR.PATCH"')
-    subprocess.run([*rc, "/d", f"TS2AP_VERSION_NUMBERS={version.group(1).replace('.', ',')},0", "/fo", resource, "version.rc"],
+    subprocess.run([*rc, "/d", f"TS2AP_VERSION_NUMBERS={version.replace('.', ',')},0", "/fo", resource, "version.rc"],
                    cwd=ROOT / "src", check=True)
 
     def compile_source(source):

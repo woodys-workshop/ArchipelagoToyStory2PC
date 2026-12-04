@@ -118,7 +118,7 @@ static void post(OverlayCategory c, std::string_view msg) {
 static void font_availability() {
     items = notices = {};
     paused = 1;
-    menu = {{{"hints", HudColor::orange}}};
+    menu = {{{"randomizer", HudColor::orange}}};
     assert(queue_overlay(world, OverlayCategory::received, HudLine{{"item", HudColor::lime}}));
     auto hidden = [] {
         const int before = hints_frames;
@@ -140,7 +140,7 @@ static void font_availability() {
     atlas.pixels = nullptr;
     hidden(); // Software cannot use the GPU texture alone.
 
-    const HudLine visible{{"item", HudColor::lime}, {"hints", HudColor::orange}};
+    const HudLine visible{{"item", HudColor::lime}, {"randomizer", HudColor::orange}};
     software = 0;
     frame(visible, 0, true); // The GPU texture supplies ordinary glyphs without a CPU copy.
     assert(items.front().until > Clock::now());
@@ -285,7 +285,7 @@ static void dialogue() {
     world.npc_dialogue = {};
 }
 
-static void feed_cycle() {
+static void feed_selection() {
     items = {};
     notices = {};
     world.ready = true;
@@ -300,14 +300,14 @@ static void feed_cycle() {
     const char* feed[] = {"", "sent", "got", "sentgot"};
     const std::size_t count[] = {0, 1, 1, 2};
     std::string old;
-    for (int mode : {1, 2, 3, 0}) {
+    for (int mode : {3, 1, 2, 0}) {
         post(OverlayCategory::system, "Shop");
         step("shop" + old); // A notice is drawn above the items.
         {
             std::lock_guard lock(world_mutex);
-            cycle_item_feed(world);
-            assert(world.local.at("feed_mode") == mode);
-            assert(items.empty()); // No item of the previous mode survives Select.
+            set_item_feed(world, mode);
+            assert(feed_mode(world) == mode && world.local.at("pending_feed_mode") == mode);
+            assert(items.empty());
         }
         frame({{"item feed: "}, {status[mode], HudColor::lime}}); // The newest notice replaces the one on screen.
         notices.front().until = Clock::now() - 1s;
@@ -319,8 +319,9 @@ static void feed_cycle() {
         step(feed[mode]);
         old = feed[mode];
     }
-    assert(item_feed_revision() == original_revision + 4); // An item delayed through a full cycle is stale.
+    assert(item_feed_revision() == original_revision + 4);
 
+    world.local = Json::object();
     world.options["on_screen_item_feed"] = 2;
     for (const Json& invalid : {Json(-1), Json(4), Json(1.5), Json(true), Json("2"), Json(nullptr),
                                 Json(std::numeric_limits<std::uint64_t>::max())}) {
@@ -330,11 +331,13 @@ static void feed_cycle() {
         step("slotdefault");
         items = {};
     }
-    {
-        std::lock_guard lock(world_mutex);
-        cycle_item_feed(world);
-        assert(world.local.at("feed_mode") == 3);
-    }
+    world.local = {{"feed_mode", 3}};
+    post(OverlayCategory::received, "before");
+    set_item_feed(world, 3); // Confirming the current mode still discards queued and delayed items.
+    assert(items.empty() && item_feed_revision() == original_revision + 5 && world.local.at("pending_feed_mode") == 3);
+    frame({{"item feed: "}, {"both", HudColor::lime}});
+    set_item_feed(world, 4);
+    assert(feed_mode(world) == 3 && item_feed_revision() == original_revision + 5);
 }
 
 static void styled_wraps() {
@@ -381,9 +384,9 @@ static void menu_layout() {
     frame({{"lab"}, {"open", HudColor::green}, {"done", HudColor::grey}, {"> ren? <", HudColor::orange}}, 256);
     assert(positions[0] == std::make_pair(176, 90) && positions[3] == std::make_pair(224, 90) && positions[7] == std::make_pair(288, 90));
     assert(positions[11] == std::make_pair(216, 100) && positions.back() == std::make_pair(272, 100));
-    menu = {{{"> randomizer hints <", HudColor::orange}}};
+    menu = {{{"> randomizer <", HudColor::orange}}};
     queue_overlay(world, OverlayCategory::system, HudLine{{"Both", HudColor::lime}});
-    frame({{"both", HudColor::lime}, {"> randomizer hints <", HudColor::orange}});
+    frame({{"both", HudColor::lime}, {"> randomizer <", HudColor::orange}});
     assert(positions[0].second == 170 && positions[4].second == 157);
     menu.clear();
     paused = 0;
@@ -457,7 +460,7 @@ int check() {
     assert(positions.back().second == 52);
     items.front().until = Clock::now() - 1s;
     step("");
-    feed_cycle();
+    feed_selection();
     world.options["on_screen_item_feed"] = 3;
     const HudColor colors[] = {HudColor::cyan, HudColor::lime, HudColor::magenta, HudColor::lime,
                                HudColor::red, HudColor::red, HudColor::red, HudColor::red};

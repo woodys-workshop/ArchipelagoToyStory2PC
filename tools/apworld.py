@@ -9,11 +9,12 @@ from zipfile import BadZipFile, ZipFile
 
 @contextmanager
 def open_apworld(path):
+    """Yield the archive and its manifest's world version."""
     with ZipFile(path) as archive:
         manifest = json.loads(archive.read("toystory2/archipelago.json"))
         if not isinstance(manifest, dict) or manifest.get("game") != "Toy Story 2":
             raise ValueError(f"{path}: expected a Toy Story 2 APWorld manifest")
-        yield archive
+        yield archive, manifest.get("world_version", "unknown")
 
 
 def write_header(render, description, output_help):
@@ -22,7 +23,7 @@ def write_header(render, description, output_help):
     parser.add_argument("output", type=Path, help=output_help)
     args = parser.parse_args()
     try:
-        with open_apworld(args.apworld) as archive:
+        with open_apworld(args.apworld) as (archive, _):
             text = render(archive)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding="utf-8", newline="\n")

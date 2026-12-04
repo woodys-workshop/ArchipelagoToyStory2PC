@@ -150,6 +150,10 @@ void profile_effects(const Config& config) {
     auto login = authenticated();
     login.local["room_id"] = std::string(32, '1');
     login.checked_ids = {race};
+    login.options["npc_souls"] = 1;
+    login.options["omit_souls"] = {"Woody"};
+    login.items["Soul of Woody"] = 0x75320064;
+    login.receipts.insert(login.receipts.begin(), {0x75320064, -2, 0, 0});
     const Receipt trap{laser + 56, -1, 0, 4};
     login.items["Freeze Buzz Trap"] = trap.item;
     login.receipts.push_back(trap);
@@ -167,6 +171,7 @@ void profile_effects(const Config& config) {
     login.receipts.push_back(gift); // Journaled on the title screen, still unspent.
     login.receipts.push_back(trap); // First seen in the room's history after reopening the game.
     open(config, login);
+    expect(login.count("Soul of Woody") == 1, "omitted soul counted in addition to its starting receipt");
     expect(login.count("1 Life") == 2 && login.count("Freeze Buzz Trap") == 2 && login.local.at("move_effects") == effects &&
            !login.local.contains("move_lives"), "reopening the profile spent the title gift or the trap received while closed");
 
@@ -313,6 +318,9 @@ void exercise(Config config) {
     }
     local = doc.at("local");
     local["rex_hints"] = 1;
+    invalid_field("local", local);
+    local = doc.at("local");
+    local["pending_feed_mode"] = 1.0;
     invalid_field("local", local);
     doc["local"]["coins"]["3:104"] = 1;
     broken.push_back(doc.dump());

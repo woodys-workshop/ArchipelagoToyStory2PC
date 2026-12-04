@@ -122,6 +122,7 @@ void check_progress(const Progress& p, const World& state) {
     }
     if (auto mask = p.local.find("shortcuts"); mask != p.local.end()) require(in_range(*mask, 0, all_shortcuts), "Invalid journal shortcut mask");
     if (auto hints = p.local.find("rex_hints"); hints != p.local.end()) require(hints->is_object(), "Invalid journal Rex hints");
+    if (auto mode = p.local.find("pending_feed_mode"); mode != p.local.end()) require(in_range(*mode, 0, 3), "Invalid pending item feed mode");
     for (const auto& [key, high] : {std::pair{move_effects::saved_lives, 9}, std::pair{move_effects::saved_health, 20}}) {
         if (auto value = p.local.find(key); value != p.local.end()) require(in_range(*value, 0, high), "Invalid journal lives or health");
     }

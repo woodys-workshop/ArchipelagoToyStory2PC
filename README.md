@@ -1,11 +1,13 @@
 # Archipelago for Toy Story 2 PC
 
-`ToyStory2AP.asi` is a native 32-bit [Archipelago](https://archipelago.gg/) client for the original Windows edition of *Toy Story 2: Buzz Lightyear to the Rescue!* It uses the same `Toy Story 2` game name, item IDs and location IDs as the PS1 client to be fully cross-compatible.
+`ToyStory2AP.asi` is a native 32-bit [Archipelago](https://archipelago.gg/) client for the original Windows edition of *Toy Story 2: Buzz Lightyear to the Rescue!* It uses the same `Toy Story 2` game name, item IDs and location IDs as the PS1 client.
 
 ## Installation
 
+For guided setup, open the [Toy Story 2 Client](https://github.com/woodys-workshop/Archipelago-Toy-Story-2) in the Archipelago Launcher and choose **PC**. To install manually:
+
 1. Make sure [ToyStory2Fix](https://github.com/cheeseandcereal/ToyStory2Fix/releases) is installed.
-2. Use the PC client packaged with the [Toy Story 2 APWorld](https://github.com/woodys-workshop/Archipelago-Toy-Story-2) that generated your room. Copy `ToyStory2AP.asi` and `ToyStory2AP.ini` into the game's `scripts/` folder.
+2. Download `ToyStory2AP.zip` from the [PC client release](https://github.com/woodys-workshop/ArchipelagoToyStory2PC/releases) matching the APWorld that generated your room (`v4.0.1` for APWorld 4.0.1). Extract its `scripts/` folder into the game folder.
 3. Edit `scripts/ToyStory2AP.ini`. Under `[Archipelago]`, set `Enabled=true`, `Server` to your room address including its port, and `Slot` to your case-sensitive slot name. Set `Password` if the room requires one. Save the file and launch the game.
 
 The client tries to connect at startup. To play Archipelago, wait for **Start AP** on the main menu and select it. The client retries if the connection drops. Choosing **Start Game** while it is shown pauses connection attempts and lets you play normally with the game's usual save slots. To switch to Archipelago later, return to the title screen or main menu and select **Start AP** when it appears.

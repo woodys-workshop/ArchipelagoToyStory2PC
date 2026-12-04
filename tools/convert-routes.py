@@ -3,8 +3,6 @@
 import ast
 import json
 
-from apworld import write_header
-
 
 def table(archive, module, name):
     member = f"toystory2/{module}.py"
@@ -72,4 +70,6 @@ def header(archive):
 
 
 if __name__ == "__main__":
+    from apworld import write_header
+
     write_header(header, __doc__, "build/generated/skip_video_routes.inc")

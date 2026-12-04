@@ -117,7 +117,6 @@ constexpr const char* tracks[track_count] = {
 std::array<int, track_count> playlist{};
 int music_file = -1;
 int discs_before = -1;
-bool pending_feed_tap = false;
 constexpr int wait_for_poll = -2, wait_for_neutral = -1;
 int previous_song_chord = wait_for_poll;
 bool back_released = false;
@@ -199,7 +198,7 @@ int recap_screen(int screen) {
     return result;
 }
 
-constexpr int select_button = 1, cancel = 0x1000, fire = 0x8000, left = 0x100, right = 0x200;
+constexpr int cancel = 0x1000, fire = 0x8000, left = 0x100, right = 0x200;
 
 struct Binding { int key; std::uint32_t actions; };
 struct ControlProfile { int header[2]; Binding bindings[38]; };
@@ -225,20 +224,10 @@ void extra_buttons(const Game& game, World& state, int file) {
         return;
     }
     if (previous_song_chord == wait_for_neutral) {
-        if (!(now & (select_button | cancel | fire | left | right))) previous_song_chord = 0;
+        if (!(now & (cancel | fire | left | right))) previous_song_chord = 0;
         return;
     }
     if (!back_released) back_released = game.back_button_is(false);
-    if (now & ~before & select_button) {
-        // The original X key and joystick button 10 bind both Select and Cancel. A song chord must not cycle the feed.
-        pending_feed_tap = now & cancel;
-        if (!pending_feed_tap) cycle_item_feed(state);
-    }
-    if (shoulder && (now & cancel)) pending_feed_tap = false;
-    if (!(now & select_button) && pending_feed_tap) {
-        pending_feed_tap = false;
-        cycle_item_feed(state);
-    }
     const bool modifier = (now & cancel) || (shoulder && back_released && game.back_button_is(true) && back_available(game));
     const int chord = modifier ? shoulder : 0;
     const int pressed = chord & ~previous_song_chord;
@@ -259,7 +248,6 @@ void extra_buttons(const Game& game, World& state, int file) {
 } // namespace
 
 void reset_extra_buttons() {
-    pending_feed_tap = false;
     previous_song_chord = wait_for_poll;
     back_released = false;
 }

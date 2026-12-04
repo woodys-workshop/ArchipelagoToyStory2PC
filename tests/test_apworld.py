@@ -1,12 +1,17 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from apworld import open_apworld
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from build import generate_headers
+from tools.apworld import open_apworld
 
 MANIFEST = "toystory2/archipelago.json"
 
@@ -23,8 +28,24 @@ class LocalApworldTest(unittest.TestCase):
             with self.subTest(version=version, compression=compression):
                 with ZipFile(self.path, "w", compression) as archive:
                     archive.writestr(MANIFEST, json.dumps(manifest))
-                with open_apworld(self.path) as archive:
-                    self.assertEqual(json.loads(archive.read(MANIFEST)), manifest)
+                with open_apworld(self.path) as (_, actual):
+                    self.assertEqual(actual, version)
+
+    @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
+    def test_build_requires_explicit_mismatched_apworld(self):
+        apworld = Path(os.environ["TS2_TEST_APWORLD"])
+        with open_apworld(apworld) as (_, version):
+            player = "4.0.1" if version == "4.0.0" else "4.0.0"
+        generated = self.path.parent / "generated"
+        mismatch = f"APWorld {version} does not match player {player}"
+        with patch("build.DEFAULT_APWORLD", apworld), self.assertRaisesRegex(ValueError, mismatch + ".*--apworld"):
+            generate_headers(generated, player)
+        self.assertFalse(generated.exists())
+        with redirect_stderr(StringIO()) as warning:
+            generate_headers(generated, player, apworld)
+        self.assertIn(mismatch, warning.getvalue())
+        self.assertTrue((generated / "rex_placements.inc").is_file())
+        self.assertTrue((generated / "skip_video_routes.inc").is_file())
 
     def test_requires_toy_story_2_manifest(self):
         for contents in ('{"game": "Other Game"}', '{}', '[]', 'invalid JSON'):

@@ -136,7 +136,7 @@ bool visible_message(Page& page) {
         return true;
     }
     if (subtitle_visible && paused) return false;
-    if (paused) page.message_y = 170; // Below the pause panels and the hints row.
+    if (paused) page.message_y = 170; // Below the pause panels and the Randomizer row.
     else if (subtitle_visible) page.message_y = 72; // The tallest native subtitle box ends at y=68.
     const auto now = Clock::now();
     int bottom = page.message_y;
@@ -233,17 +233,23 @@ HudColor item_color(int flags) {
 std::uint64_t item_feed_revision() { return feed_revision; }
 
 int feed_mode(const World& state) {
-    const auto found = state.local.find("feed_mode");
-    if (found != state.local.end() && in_range(*found, 0, 3)) return found->get<int>();
+    for (const char* key : {"pending_feed_mode", "feed_mode"}) {
+        const auto found = state.local.find(key);
+        if (found != state.local.end() && in_range(*found, 0, 3)) return found->get<int>();
+    }
     return state.option("on_screen_item_feed");
 }
 
-void cycle_item_feed(World& state) {
-    constexpr const char* names[] = {"Off", "Sent", "Received", "Both"};
-    const int mode = (feed_mode(state) + 1) % 4;
-    state.local["feed_mode"] = mode;
+void reset_item_feed() {
     ++feed_revision;
-    items = {};
+    items.clear();
+}
+
+void set_item_feed(World& state, int mode) {
+    constexpr const char* names[] = {"Off", "Sent", "Received", "Both"};
+    if (mode < 0 || mode > 3) return;
+    state.local["pending_feed_mode"] = mode;
+    reset_item_feed();
     queue_overlay(state, OverlayCategory::system, {{"Item Feed: "}, {names[mode], HudColor::lime}});
 }
 

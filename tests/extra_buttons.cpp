@@ -7,7 +7,8 @@ World world;
 std::mutex world_mutex;
 static Game game;
 static std::uint16_t buttons, previous;
-static int cue, looping_cue, cycles;
+static int cue, looping_cue;
+constexpr int select_button = 1;
 static int current_file = 1;
 static std::int16_t level_index;
 static std::uintptr_t buffer = 1;
@@ -36,7 +37,6 @@ bool save_binding_ready() { return true; }
 bool quick_loads_enabled(const World&) { return false; }
 bool movie_trap_pending(World&) { return false; }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { return false; }
-void cycle_item_feed(World&) { ++cycles; }
 void publish_tracker_tab(World&, int) {}
 void queue_overlay(const World&, OverlayCategory, std::string_view) {}
 static int play(int song, int loop) {
@@ -97,9 +97,7 @@ static void boss_music() {
 }
 
 static void gestures(bool can_skip) {
-    constexpr int select = 1, cancel = 0x1000, left = 0x100, right = 0x200;
-    constexpr int shared = select | cancel;
-    cycles = 0;
+    constexpr int shared = select_button | cancel;
     for (int shoulder : {right, left}) {
         for (int first : {shared, shoulder, shared | shoulder}) {
             for (int remaining : {shared, shoulder, 0}) {
@@ -110,7 +108,6 @@ static void gestures(bool can_skip) {
                 sample(shared | shoulder);
                 sample(remaining);
                 sample(0);
-                assert(cycles == 0);
                 std::vector<int> expected;
                 if (can_skip) expected.push_back(shoulder == right ? 1 : 21);
                 assert(songs == expected);
@@ -119,32 +116,21 @@ static void gestures(bool can_skip) {
     }
 
     songs.clear();
-    sample(shared);
-    sample(shared);
-    assert(cycles == 0);
-    sample(0);
-    sample(0);
-    assert(cycles == 1 && songs.empty());
+    // Neither the shared Select/Cancel binding nor a separate Select key changes the feed.
+    for (int mask : {shared, shared, 0, left, left | select_button, select_button, 0}) sample(mask);
+    assert(world.local.at("feed_mode") == 2 && songs.empty());
 
-    // With separate bindings, Select acts on press even alongside a shoulder. Cancel alone never cycles.
-    sample(left);
-    sample(left | select);
-    assert(cycles == 2);
-    sample(select);
-    sample(0);
-    assert(cycles == 2 && songs.empty());
     playlist[cue] = 0;
     sample(cancel);
     sample(cancel | right);
     sample(cancel | right);
     sample(0);
-    assert(cycles == 2 && songs == (can_skip ? std::vector<int>{1} : std::vector<int>{}));
+    assert(songs == (can_skip ? std::vector<int>{1} : std::vector<int>{}));
 }
 
 static void enhanced_pad(bool can_skip) {
     profile.bindings[2] = {0x401, fire};
     profile.bindings[37] = {0x401, cancel}; // The last active entry is included.
-    cycles = 0;
     for (int direction : {right, left}) {
         for (int first : {1, 2, 3}) {
             for (int remaining : {0, 1, 2}) {
@@ -157,7 +143,7 @@ static void enhanced_pad(bool can_skip) {
                     }
                     std::vector<int> expected;
                     if (!firing && can_skip) expected.push_back(direction == right ? 1 : 21);
-                    assert(songs == expected && cycles == 0);
+                    assert(songs == expected);
                 }
             }
         }
@@ -177,7 +163,7 @@ static void enhanced_pad(bool can_skip) {
     pad = false;
     sample(right);
     sample(0);
-    assert(songs.empty() && cycles == 0);
+    assert(songs.empty());
     pad = true;
     back = false;
 }
@@ -185,7 +171,6 @@ static void enhanced_pad(bool can_skip) {
 static void interrupted_input() {
     world.ready = true;
     for (int reason = 0; reason < 4; ++reason) {
-        cycles = 0;
         songs.clear();
         sample(select_button | cancel);
         focused = reason != 0;
@@ -205,10 +190,7 @@ static void interrupted_input() {
         sample(left);
         back = false;
         sample(0);
-        assert(songs.empty() && cycles == 0);
-        sample(select_button);
-        sample(0);
-        assert(cycles == 1);
+        assert(songs.empty());
     }
     pad = false;
     reset_extra_buttons();
@@ -216,7 +198,7 @@ static void interrupted_input() {
     sample(0);
     sample(select_button | cancel | right);
     sample(0);
-    assert(songs.size() == 1 && cycles == 1);
+    assert(songs.size() == 1);
 }
 } // namespace ap
 
@@ -224,6 +206,7 @@ int main() {
     using namespace ap;
     native_track = play;
     music_file = 1;
+    world.local["feed_mode"] = 2;
     sample(0);
     sample(0);
     world.options = {{"skip_song", 1}, {"music_randomizer_mode", 3}};

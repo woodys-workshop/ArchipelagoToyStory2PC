@@ -1,6 +1,8 @@
 {
   "generator": {
     "archipelago": "0.6.8",
+    "world_version": "4.0.1",
+    "apworld_sha256": "a7180c64d372dd3b933f2c4cd7e21c34092e51fb1407c7ab8070de2680856c18",
     "solo_seed": 20261128,
     "mixed_seed": 20261129
   },
@@ -54,6 +56,7 @@
     "boss_souls": 0,
     "require_final_showdown_souls": 0,
     "require_woody_jessie_souls": 0,
+    "omit_souls": [],
     "skip_cutscenes": 1,
     "quick_loads": 1,
     "disc_launcher_fill_pockets": 1,
@@ -132,6 +135,7 @@
     "boss_souls": 1,
     "require_final_showdown_souls": 1,
     "require_woody_jessie_souls": 3,
+    "omit_souls": ["Jessie", "Stinky Pete", "Zurg"],
     "missions": [
       ["race", "Andy's House", "Andy's House - Race Token", "Andy's House - Star Command Mission - Race Token", 0, 1966220072],
       ["race", "Andy's Neighborhood", "Andy's Neighborhood - Race Token", "Andy's Neighborhood - Star Command Mission - Race Token", 0, 1966220082],

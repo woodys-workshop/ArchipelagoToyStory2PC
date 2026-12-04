@@ -4,6 +4,8 @@
 
 The [PC soul table](../src/souls.cpp) maps 58 items: 21 NPC souls, 10 missing toy souls, 12 enemy souls, one lock soul, 10 miniboss souls and four boss souls. Most actors are identified by creature ID. Four NPCs share an ID with a collectible of the same species. Their level file and actor slot distinguish Sarge (`2:6`) from the soldiers, Mother Duck (`5:19`) from the ducklings, and Mama Mouse (`10:0`) and Papa Mouse (`10:22`) from the missing mice. Planes and their boxes share one soul.
 
+APWorld 4.0.1 grants souls listed in `omit_souls` as starting items if the seed would otherwise shuffle them. If the Final Showdown requires Woody, for example, `omit_souls: [Woody]` satisfies that requirement when the PC client receives the starting Soul of Woody.
+
 Each frame, the client flags actors missing a required soul so the game omits them from the active list before AI, damage, collision and rendering. Their identity and health stay intact. A hidden lock still holds its door closed, and a hidden toy grants no pickup. Receiving a soul can restore its actor during the same visit without sending a location check. In regular levels only the miniboss arena waits for its miniboss soul.
 
 ## Boss stages

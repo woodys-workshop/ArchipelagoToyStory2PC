@@ -4,9 +4,6 @@ import ast
 import json
 import re
 
-from apworld import write_header
-
-
 LEVELS = {1: "Andy's House", 2: "Andy's Neighborhood", 4: "Construction Yard",
           5: "Alleys and Gullies", 7: "Al's Toy Barn", 8: "Al's Space Land",
           10: "Elevator Hop", 11: "Al's Penthouse", 13: "Airport Infiltration", 14: "Tarmac Trouble"}
@@ -59,4 +56,6 @@ def header(archive):
 
 
 if __name__ == "__main__":
+    from apworld import write_header
+
     write_header(header, __doc__, "build/generated/rex_placements.inc")

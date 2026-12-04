@@ -22,7 +22,7 @@ PC_TYPES = {
 
 
 def world_rows(archive):
-    with open_apworld(archive) as world:
+    with open_apworld(archive) as (world, _):
         module = ast.parse(world.read("toystory2/logic_data.py"))
         order = ast.parse(world.read("toystory2/__init__.py"))
     levels = next(n for n in order.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
