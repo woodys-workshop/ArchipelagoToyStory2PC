@@ -123,20 +123,34 @@ void show_shop(Page& page, const World& state) {
         }
         page.entries.push_back({wrap(line)});
     }
-    page.entries.push_back({wrap({{"Press Jump to continue."}})}); // The band covers the native prompt.
+    if (native_game->at<int>("Toy2::Dialogue::g_subtitleBoxAnim") == 4096)
+        page.entries.push_back({wrap({{"Press Jump to continue."}})}); // The band covers the native prompt.
+}
+
+// The Russian native box uses Cyrillic; the HUD has the Latin item and player names.
+void show_russian_reward(Page& page, const World& state) {
+    const auto& talk = state.npc_dialogue;
+    const auto reward = state.npc_rewards.find(talk.reward);
+    if (reward == state.npc_rewards.end()) return;
+    if (!talk.class_only) page.entries.push_back({wrap({{"Item: "}, {reward->second.label, HudColor::lime}})});
+    if (state.command_room) {
+        const auto alias = state.command_room->aliases.find(reward->second.player);
+        if (alias != state.command_room->aliases.end()) page.entries.push_back({wrap({{"For: "}, {alias->second}})});
+    }
 }
 
 bool visible_message(Page& page) {
     if (!save_binding_ready()) return false;
     std::lock_guard lock(world_mutex); // A frame without the offer page would show the native box.
-    if (!world.ready || (!world.npc_dialogue.shop && notices.empty() && items.empty())) return false;
+    const auto& talk = world.npc_dialogue;
+    if (!world.ready || (!talk.shop && !talk.reward && notices.empty() && items.empty())) return false;
     const int file = native_game->file();
     if (file < 1 || file > 15) return false;
     const bool subtitle_open = native_game->at<int>("Toy2::Dialogue::g_unk50A518") != 0;
     // MainLoop queues the box before accepting Pause. PauseLoop keeps the dialogue open without drawing it.
     const bool subtitle_visible = subtitle_open && in_gameplay_frame();
     const bool paused = native_game->at<std::int16_t>("Toy2::g_isPaused") != 0;
-    if (world.npc_dialogue.shop && world.npc_dialogue.file == file && subtitle_visible) {
+    if (talk.shop && talk.file == file && subtitle_visible) {
         show_shop(page, world);
         return true;
     }
@@ -145,6 +159,11 @@ bool visible_message(Page& page) {
     else if (subtitle_visible) page.message_y = 72; // The tallest native subtitle box ends at y=68.
     const auto now = Clock::now();
     int bottom = page.message_y;
+    if (subtitle_visible && talk.file == file && talk.reward && native_game->region == "russian" &&
+        native_game->at<int>("Toy2::Dialogue::g_subtitleBoxAnim") == 4096) {
+        show_russian_reward(page, world);
+        for (const auto& entry : page.entries) bottom += entry.lines[1].empty() ? 10 : 20;
+    }
     for (auto* queue : {&notices, &items}) {
         while (!queue->empty() && now >= queue->front().until) queue->pop_front();
         for (std::size_t i = 0; i < queue->size() && i < shown; ++i) {
@@ -288,6 +307,7 @@ void set_item_feed(World& state, int mode) {
     constexpr const char* names[] = {"Off", "Sent", "Received", "Both"};
     if (mode < 0 || mode > 3) return;
     state.local["pending_feed_mode"] = mode;
+    state.local["pending_feed_base"] = nullptr; // This selection has not been sent.
     reset_item_feed();
     queue_overlay(state, OverlayCategory::system, {{"Item Feed: "}, {names[mode], HudColor::lime}});
 }

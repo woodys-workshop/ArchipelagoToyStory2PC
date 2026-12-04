@@ -68,14 +68,20 @@ Edit gates[] = {
 };
 static_assert(std::size(gates) == GateCount);
 
-void gate(Gate index, bool active) {
+void gate(Gate index, bool active, bool teardown = false) {
     auto& edit = gates[index];
     if (edit.active == active) return;
     auto old = active ? edit.original : edit.changed;
     auto next = active ? edit.changed : edit.original;
-    if (std::memcmp(edit.site, old.data(), old.size()) ||
-        !write_code(reinterpret_cast<std::uintptr_t>(edit.site), next.data(), next.size()))
-        throw std::runtime_error(std::string("Game code changed at ") + edit.function);
+    if (std::memcmp(edit.site, old.data(), old.size())) {
+        edit.active = false;
+        auto reason = std::string("Game code changed at ") + edit.function + "+" + std::to_string(edit.offset);
+        if (!teardown) throw std::runtime_error(reason);
+        log(reason);
+        return;
+    }
+    if (!write_code(reinterpret_cast<std::uintptr_t>(edit.site), next.data(), next.size()))
+        throw std::runtime_error(std::string("Cannot write game code at ") + edit.function + "+" + std::to_string(edit.offset));
     edit.active = active;
 }
 
@@ -120,8 +126,6 @@ bool take(World& state, Effect effect, bool all = false) {
 }
 
 void (__cdecl* native_movie)(int, int, int) = nullptr;
-int (__cdecl* native_movie_by_id)(int) = nullptr;
-int* mpeg_disabled = nullptr;
 void (__cdecl* native_clear_screen)() = nullptr;
 Game* native_game = nullptr;
 constexpr unsigned movie_flags = 0x157; // Save0Data::moviesUnlocked
@@ -179,16 +183,19 @@ void __cdecl play_movie(int id, int background, int force) {
         }
     }
     ScopedValue playing(forced_movie_playing, trap);
-    if (!trap || *mpeg_disabled) {
+    const auto unlock = reinterpret_cast<std::uintptr_t>(native_movie);
+    const auto player = trap ? original_movie_player(unlock) : MoviePlayer{};
+    if (!player.by_id || *player.mpeg_disabled) {
         native_movie(id, background, force);
         return;
     }
     {
         // Let the native transition show its card without playing the film, with either Fix branch.
-        ScopedValue disable(*mpeg_disabled, 1);
+        ScopedValue disable(*player.mpeg_disabled, 1);
         native_movie(id, background, force);
     }
-    native_movie_by_id(id + 10);
+    // A redirect at the outer call during the card affects the next screening.
+    if (movie_player_in_transition(player.transition).by_id == player.by_id) player.by_id(id + 10);
 }
 
 void __cdecl boss_clear_screen() {
@@ -205,30 +212,10 @@ void __cdecl boss_clear_screen() {
     if (id == next_trap_movie) watched_movies()[id] = 0;
 }
 
-bool resolve_movie_player(std::uintptr_t unlock, std::string& reason) {
-    std::uint8_t args[0x26]; // Watched/force check through the pushes of background and id + 10.
-    const auto transition = original_game_callee(unlock + 0x26, args, sizeof(args));
-    constexpr unsigned transition_size = 0xa1;
-    const auto* original = original_game_code(transition, transition_size);
-    const auto* live = reinterpret_cast<const std::uint8_t*>(transition);
-    for (unsigned i = 0; i < transition_size; ++i) {
-        if (live[i] == original[i]) continue;
-        if (i == 0x10 && live[i] == 0x72) continue; // ReduceLoads: skip the wait for a zero background.
-        if (i == 0x8a && live[i] == 0xeb) continue; // SkipCutscenes: jump past the by-ID player.
-        return refuse(reason, "Unrecognized native movie transition");
-    }
-    std::uint32_t flag;
-    std::memcpy(&flag, original + 0x84, sizeof(flag)); // mov eax,[MPEG disabled]
-    mpeg_disabled = reinterpret_cast<int*>(static_cast<std::uintptr_t>(flag));
-    native_movie_by_id = reinterpret_cast<decltype(native_movie_by_id)>(original_game_callee(transition + 0x91));
-    return true;
-}
-
 bool movie_calls(const Game& game, std::string& reason) {
     auto run = game.address("Toy2::Run");
     auto target = game.address("Toy2::UnlockAndPlayMovie");
     native_movie = reinterpret_cast<decltype(native_movie)>(target);
-    if (!resolve_movie_player(target, reason)) return false;
     std::vector<unsigned> offsets;
     // The US-family builds have two map calls; the other builds join those branches at one call.
     for (unsigned off : {0x576, 0x60c, 0x62b, 0x617}) {
@@ -712,18 +699,24 @@ static void update_moves(Game& game, World& state, int file, bool after) {
     timed_effects(game, state, buzz, dt);
 }
 
-void moves_frame(Game& game, World& state, bool after) {
-    if (after) {
-        // Gates live for one native update, including the actor and pickup interactions after Buzz moves.
-        move_frame_active = false;
-        // A conflict at one gate must not leave the other owned edits installed.
-        std::exception_ptr conflict;
-        for (int i = 0; i < GateCount; ++i) {
-            try { gate(static_cast<Gate>(i), false); }
-            catch (...) { if (!conflict) conflict = std::current_exception(); }
-        }
-        if (conflict) std::rethrow_exception(conflict);
+static void restore_gates(bool teardown) {
+    // Gates live for one native update, including the actor and pickup interactions after Buzz moves.
+    move_frame_active = false;
+    std::exception_ptr conflict;
+    for (int i = 0; i < GateCount; ++i) {
+        try { gate(static_cast<Gate>(i), false, teardown); }
+        catch (...) { if (!conflict) conflict = std::current_exception(); }
     }
+    if (conflict) std::rethrow_exception(conflict);
+}
+
+void stop_moves() {
+    visit = {};
+    restore_gates(true);
+}
+
+void moves_frame(Game& game, World& state, bool after) {
+    if (after) restore_gates(false);
     if (!state.ready) {
         visit = {};
         return;

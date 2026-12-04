@@ -6,6 +6,7 @@
 namespace ap {
 struct Game;
 struct World;
+enum class ConnectionMode;
 
 // What Prospector Showdown requires in Open mode, indexed by the goal_conditions option.
 enum GoalCondition { goal_tokens = 1, goal_bosses = 2, goal_unlock = 4 };
@@ -20,7 +21,7 @@ void eject_locked_level(Game& game);
 bool install_title_display(Game& game, std::string& reason);
 bool install_profile_menu(Game& game, std::string& reason);
 bool install_progress_display(Game& game, std::string& reason);
-void set_title_active(bool active);
+void set_title_connection(ConnectionMode mode);
 
 // For a ready world in the selector, before it reads the starting story index. Returns its packed menu progress:
 // bits 0-7: last navigable story index; 8-15: tokens needed there; 16-23: tokens held.

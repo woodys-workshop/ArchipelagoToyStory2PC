@@ -42,10 +42,39 @@ void check_client_options(const std::filesystem::path& path) {
     expect(defaults->runtime_directory() == path.parent_path() / "ToyStory2AP", "runtime files must be under scripts/ToyStory2AP");
     const std::string server_ini = "[Archipelago]\nEnabled=TrUe\nSlot=Buzz\nServer=";
     auto hosted = read(server_ini + "wss://archipelago.gg:38281");
-    expect(hosted && hosted->server == "wss://archipelago.gg:38281", "valid hosted room address was rejected");
+    expect(hosted && hosted->endpoint.url == "wss://archipelago.gg:38281/", "valid hosted room address was rejected");
+    auto companion = read("[Archipelago]\nEnabled = true\nServer = ws://OmitBuzz:room-test@127.0.0.1:43469\n"
+                          "Slot = OmitBuzz\nPassword = room-test\n");
+    expect(companion && companion->endpoint.url == "ws://127.0.0.1:43469/" && companion->player == "OmitBuzz" &&
+           companion->password == "room-test", "companion-written room settings");
+    auto check_endpoint = [&](const char* server, const char* url, bool secure) {
+        auto config = read(server_ini + server + "\nPassword = field;#only");
+        expect(config && config->player == "Buzz" && config->password == "field;#only",
+               "only the INI fields supply room credentials");
+        expect(config->endpoint.url == url && config->endpoint.secure == secure, "room connection URL");
+    };
+    check_endpoint("wss://other:p%40ss@[::1]:00443/a@b?q=x@y", "wss://[::1]:443/a@b?q=x@y", true);
+    check_endpoint("ws://other@host?q=@x", "ws://host:38281/?q=@x", false);
+    check_endpoint("host:42/path@name", "ws://host:42/path@name", false);
+    check_endpoint("wss://host/a%2Fb?q=%40", "wss://host:38281/a%2Fb?q=%40", true);
+    auto no_password = read(server_ini + "ws://other:private@host");
+    expect(no_password && no_password->password.empty(), "userinfo cannot supply a missing Password");
     bad(server_ini, "Set Server");
     bad(server_ini + "wss://https://private:38281", "server port");
-    bad(server_ini + "wss://private@host:38281", "hostname");
+    for (auto server : {"ws://@host", "ws://private@@host", "ws://private%2@host", "ws://private%XZ@host", "ws://[private]@host"}) {
+        bad(server_ini + server, "Malformed credentials");
+    }
+    for (auto server : {"ws://private@", "ws://private@/path", "ws://private@?q=host", "ws://private@:80"}) {
+        bad(server_ini + server, "hostname");
+    }
+    for (auto server : {"ws://private@host:", "ws://private@host:0", "ws://private@host:65536", "ws://private@[::1]x"}) {
+        bad(server_ini + server, "server port");
+    }
+    bad(server_ini + "ws://private@[::1", "IPv6");
+    bad(server_ini + "https://private@host", "must use ws");
+    bad(server_ini + "ws://private here@host", "Invalid server URL");
+    bad(server_ini + "ws://" + std::string(2048, 'a') + "@host", "Invalid server URL");
+    bad("[Archipelago]\nEnabled=true\nServer=ws://private@host\n", "Set Slot");
     bad("[Archipelago]\nEnabled=true\nSlot= \t\n", "Slot");
     auto custom = read(room + "[Client]\nCommandKey=120\nCoinLog=true\nHintsMenu=false\n");
     expect(custom && custom->command_key == 120 && custom->coin_log && !custom->hints_menu, "custom client settings");

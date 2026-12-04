@@ -11,9 +11,8 @@ bool valid_coin_wallet(const Json& coins);
 // The absolute save and journal directory is derived from the room's marker and the authenticated seed, team and slot.
 std::filesystem::path profile_directory(const Config& config, const World& state);
 
-// The worker opens the profile with the slot's full receipt history and room_id. Success holds the writer lock.
-// A new profile adopts its initial one-shots as spent only if Connected already reported checks.
-bool initialize_profile(const Config& config, World& state, bool checked_on_connect, std::string& reason);
+// Open and lock the authenticated profile. A fresh journal spends one-shots in the given prefix; a restored one keeps its claims.
+bool initialize_profile(const Config& config, World& state, std::size_t history_size, std::string& reason);
 void close_profile();
 
 // Save ordered snapshots on that worker, including while offline, before sending their checks or goal.

@@ -69,8 +69,9 @@ def run_tests(work, cxx, apworld):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Separate Win32 checks: tests/config.cpp (INI, requires libcurl headers), tests/network.cpp (room worker), "
-        "tests/startup.cpp (hook installation) and tests/video_panel.cpp (F8 window). tests/soul_regions.py checks original regional executables against their symbol tables."))
+        "Add --win32-tests to the build.py command to run tests/config.cpp (INI), tests/network.cpp (room worker), "
+        "tests/startup.cpp (hook installation), tests/video_panel.cpp (F8 window), tests/overlay_font.cpp (HUD font masks) "
+        "and tests/state.cpp (also run on POSIX). tests/soul_regions.py checks original regional executables against their symbol tables."))
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"),
                         help="host GCC or Clang executable (default: $CXX or c++)")
     parser.add_argument("--apworld", type=Path,

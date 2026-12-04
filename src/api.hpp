@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include "websocket_endpoint.hpp"
 
 namespace ap {
 using Json = nlohmann::json;
@@ -37,7 +38,8 @@ inline Json parse_json(std::string_view text) {
 
 struct Config {
     std::filesystem::path directory;
-    std::string server, player, password;
+    net::Endpoint endpoint;
+    std::string player, password;
     int command_key = 119; // F8; zero disables the binding.
     bool coin_log = false, hints_menu = true;
 
@@ -104,8 +106,9 @@ inline bool refuse(std::string& reason, std::string message) {
     return false;
 }
 void run_network(const Config& config);
+enum class ConnectionMode { off, keep_online, retry };
 // Game thread, outside world_mutex. A new Start AP offer requires both world.online and world.ready.
-void set_connection_allowed(bool allowed);
+void set_connection_mode(ConnectionMode mode);
 // With world_mutex held. Revoke the current visit and preserve the profile's pending progress.
 void suspend_connection();
 

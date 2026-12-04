@@ -1,7 +1,6 @@
 #include "../src/coins.cpp"
 #include "../src/commands.hpp"
 #include "../src/missions.hpp"
-#include "../src/overlay_font.hpp"
 #include "../src/russian_subtitle.hpp"
 #include "../src/state.hpp"
 
@@ -24,17 +23,6 @@ std::array<std::int16_t, 72> cells;
 int column, row, scroll, font, mode, wraps;
 std::uintptr_t reader;
 std::string last_text;
-bool font_available = true;
-int software;
-
-int texture_index(int tile) { assert(tile == 31); return 75; }
-hud_font::TextureSlot* texture_slot(unsigned index) {
-    assert(index == 75);
-    static hud_font::BitmapNode atlas{};
-    static hud_font::TextureSlot slot{{}, 75, &atlas};
-    atlas.texture = font_available ? &atlas : nullptr;
-    return &slot;
-}
 
 int wrap(const char* text) {
     last_text = text;
@@ -317,18 +305,20 @@ void offers(Game& game) {
     missions_frame(game, w, true);
     expect({50, 52}, 0);
     assert(w.npc_dialogue.rows.size() == 1 && w.npc_dialogue.rows.front().first == 52);
-    assert(w.npc_dialogue.shop && w.npc_dialogue.coins == 25 && w.npc_dialogue.prompt.empty() && last_text == " ");
+    const std::string fallback = "hamm's shop. you keep your coins.";
+    assert(w.npc_dialogue.shop && w.npc_dialogue.coins == 25 && last_text == fallback);
+    before = wraps;
+    frame(game, w);
+    assert(std::string_view(wrapped) == fallback && wraps == before && w.outgoing.empty());
     w = seed();
     w.tracker_tab = house;
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 1}});
-    font_available = false;
     talk(game, w, 30);
     expect({50, 52}, 2);
-    assert(last_text == "hamm's shop. you keep your coins." && w.npc_dialogue.shop && w.pending_ids.empty());
+    assert(last_text == fallback && w.npc_dialogue.shop && w.pending_ids.empty());
     game.region = "russian";
     talk(game, w, 30);
     assert(last_text == russian_subtitle(u"лавка хэмма. монеты остаются у тебя."));
-    font_available = true;
     before = wraps;
     frame(game, w);
     assert(w.npc_dialogue.shop && w.npc_dialogue.rows.size() == 2 && wraps == before && w.outgoing.empty());
@@ -410,7 +400,17 @@ void closing_dialogue(Game& game) {
     cursor = reinterpret_cast<std::uintptr_t>(script);
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}});
     part = 1;
-    talk(game, w, 30);
+    for (const char* region : {"us", "russian"}) {
+        game.region = region;
+        talk(game, w, 30);
+        assert(anim == 0 && mode == 2 && column == (game.region == "russian" ? 36 : 33));
+        assert(!row && !font && scroll == -36 && reader == reinterpret_cast<std::uintptr_t>(wrapped + column));
+        for (int i = 0; i < 72; ++i) assert(cells[i] == (i < column ? static_cast<unsigned char>(wrapped[i]) : ' '));
+        anim = 4096; // First frame that accepts Jump.
+        jump();
+        assert(anim == -4096);
+    }
+    game.region.clear();
     w.outgoing.clear();
     anim = -2048;
     frame(game, w);
@@ -460,37 +460,38 @@ void closing_dialogue(Game& game) {
     assert(!w.npc_dialogue.file && !w.npc_dialogue.shop && w.outgoing.empty());
 }
 
-void wrapped_endings(Game& game) {
+void alias_during_dialogue(Game& game) {
     auto w = seed();
     w.tracker_tab = house;
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
-    auto start = [&](const std::string& prompt) {
-        talk(game, w, 1);
-        w.npc_dialogue.prompt = prompt;
-        wrap(prompt.c_str()); // Start the native pager with only the prompt, before the reward text is appended.
-    };
-    const std::string line = std::string(17, 'a') + ' ' + std::string(18, 'b');
-    for (const auto& prompt : {std::string("ready."), line, line + " " + line}) {
-        start(prompt);
-        anim = 4096;
-        jump();
-        assert(mode == 2);
-        const auto end = reader;
-        const auto displayed = cells;
-        missions_frame(game, w, false);
-        assert(reader == end && cells == displayed && mode == (prompt.size() > 36 ? 1 : 0));
-        if (mode == 1) jump();
-        jump();
-        assert(mode == 2 && anim == 4096 && reader > end);
-        missions_frame(game, w, true);
-    }
+    w.options["missions"] = Json::array();
+    w.options["potato_head_reward_hint"] = 1;
+    w.command_room = std::make_shared<CommandRoom>();
+    auto& alias = w.command_room->aliases[8];
+    alias = "Bo";
+    w.npc_rewards[40] = {"^Space Ranger Medal^.", 8, false};
+    part = 1;
+    talk(game, w, 31);
+    anim = 4096;
+    type_glyphs(36);
+    assert(cells[34] == 'b' && cells[35] == 'o');
 
-    start(std::string(29, 'a') + " tail");
-    type_glyphs(32);
-    w.npc_dialogue.prompt += "word."; // The already visible "ta" moves to the next row.
+    alias = "Bobby (Bo)"; // The longer name moves to the second row.
     frame(game, w);
-    assert(reader == reinterpret_cast<std::uintptr_t>(wrapped) && !column && !mode && scroll == -72);
+    const auto start = reinterpret_cast<std::uintptr_t>(wrapped);
+    assert(reader == start && !row && !column && !mode && scroll == -72);
+    jump();
+    assert(row == 36 && column == 36 && mode == 2 && reader == start + std::string_view(wrapped).size());
+    assert(last_text.find("^?space ranger medal?.^.") != last_text.npos);
+
+    alias = "Bo";
+    frame(game, w);
+    assert(reader == start && !row && !column && !mode && scroll == -72);
+    jump();
+    assert(mode == 2 && column < 36);
+    jump();
+    assert(anim == -4096);
 }
 
 void reward_names(Game& game) {
@@ -538,19 +539,24 @@ void reward_names(Game& game) {
     assert(w.outgoing.empty() && part == 1 && dialog == 1 && subtitles == 1);
 
     game.region = "russian";
+    w.command_room->aliases[8] = "Space Ranger (BuzzPC)";
+    w.npc_rewards[40].label = "filler item";
     part = -1;
     talk(game, w, 31);
-    assert(last_text.find(russian_subtitle(u"спасибо, что нашёл ^ухо^!")) == 0);
-    assert(last_text.find(russian_subtitle(u"награда для ")) != last_text.npos);
-    w.npc_rewards[40].label = "filler item";
-    frame(game, w);
-    assert(last_text.find(russian_subtitle(u"^обычный предмет^.")) != last_text.npos);
+    const auto prompt = russian_subtitle(u"спасибо, что нашёл ^ухо^! награда для игрока 8");
+    assert(w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" - ^обычный предмет^."));
     w.options["potato_head_reward_hint"] = 1;
     talk(game, w, 31);
-    assert(last_text.find("^filler item^.") != last_text.npos); // An exact foreign name can coincide with a class label.
-    w.npc_rewards[40].label = "(a>b)";
+    assert(!w.npc_dialogue.class_only && last_text == prompt + ".");
+    const int before = wraps;
+    w.npc_rewards[40].label = "An Artificial Flower Has No Right to Wilt";
+    w.command_room.reset();
     frame(game, w);
-    assert(last_text.find("^?a?b?^.") != last_text.npos);
+    assert(wraps == before);
+    w.npc_rewards.clear();
+    frame(game, w);
+    assert(last_text.find(russian_subtitle(u"жду ответа сервера...")) != last_text.npos);
+    assert(w.outgoing.empty() && w.pending_ids.empty());
     game.region.clear();
 }
 
@@ -590,9 +596,6 @@ void ordinary_hamm(Game& game) {
 int Game::file() const { return current_file; }
 
 std::uintptr_t Game::address(std::string_view name) const {
-    if (name == "NGNLoader::GetTextureDataIndex") return reinterpret_cast<std::uintptr_t>(&texture_index);
-    if (name == "NGNLoader::GetTextureDataByIndex") return reinterpret_cast<std::uintptr_t>(&texture_slot);
-    if (name == "Renderer::g_isSoftwareRendering") return reinterpret_cast<std::uintptr_t>(&software);
     if (name == "Renderer::g_enableCinematicBars") return reinterpret_cast<std::uintptr_t>(&dialog);
     if (name == "Toy2::Dialogue::g_unk50A518") return reinterpret_cast<std::uintptr_t>(&subtitles);
     if (name == "Toy2::Dialogue::g_subtitleBoxAnim") return reinterpret_cast<std::uintptr_t>(&anim);
@@ -629,7 +632,7 @@ int main() {
     ap::offers(game);
     ap::late_reward(game);
     ap::closing_dialogue(game);
-    ap::wrapped_endings(game);
+    ap::alias_during_dialogue(game);
     ap::reward_names(game);
     ap::ordinary_hamm(game);
 }

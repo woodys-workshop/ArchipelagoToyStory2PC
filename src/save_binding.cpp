@@ -6,6 +6,9 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace ap {
 namespace {
@@ -16,10 +19,36 @@ std::size_t (__cdecl *native_read)(void*, std::size_t, std::size_t, GameFile*);
 std::uint32_t (__cdecl *native_progress)();
 using Record = std::array<std::uint8_t, 392>;
 Record* record;
-void (__cdecl *native_init)(void*);
+Record pending_record;
+void (__cdecl *native_tint)(int, int, int, int);
+int (__cdecl *native_sound)(int, int, int, int);
 int (__cdecl *native_menu)(int);
-bool read_record;
+bool read_record, browsing_without_progress;
 std::array<std::string, 8> slot_paths; // Immutable once the room worker publishes world.ready.
+
+// With the four cdecl arguments pushed, both callers keep the page at ESP+0x24.
+#ifndef NATIVE_MENU_PAGE
+#define NATIVE_MENU_PAGE static_cast<int*>(_AddressOfReturnAddress())[10]
+#endif
+
+bool can_write_slot() {
+    return profile_claimed() && !browsing_without_progress;
+}
+
+void __cdecl open_menu(int blue, int green, int red, int speed) {
+    if (!can_write_slot()) NATIVE_MENU_PAGE = 1; // Native load slots.
+    native_tint(blue, green, red, speed);
+}
+
+int __cdecl cancel_load(int sound, int volume, int left, int right) {
+    read_record = false;
+    if (!can_write_slot()) {
+        NATIVE_MENU_PAGE = 3; // Fade out to the title instead of opening Load / Save Options.
+        native_tint(0, 0, 0, 6);
+    }
+    return native_sound(sound, volume, left, right);
+}
+#undef NATIVE_MENU_PAGE
 
 std::uint32_t __cdecl slot_progress() {
     std::lock_guard lock(world_mutex);
@@ -50,7 +79,7 @@ GameFile* __cdecl open_slot(const char* filename, const char* mode) {
         if (!world.ready) return nullptr;
     }
     const bool reading = std::strcmp(mode, "rb") == 0;
-    if (!reading && std::strcmp(mode, "wb") != 0) return nullptr;
+    if (!reading && (!can_write_slot() || std::strcmp(mode, "wb") != 0)) return nullptr;
     const auto& path = slot_paths[name[5] - '1'];
     if (reading) {
         std::error_code error;
@@ -66,13 +95,10 @@ GameFile* __cdecl open_slot(const char* filename, const char* mode) {
 
 std::size_t __cdecl read_slot(void* destination, std::size_t size, std::size_t count, GameFile* file) {
     if (destination != record) return native_read(destination, size, count, file);
-    Record data;
-    if (size != 1 || count != data.size()) return 0;
-    const auto bytes = native_read(data.data(), size, count, file);
-    if (bytes == data.size()) {
-        std::memcpy(destination, data.data(), bytes);
-        read_record = true;
-    }
+    read_record = false;
+    if (size != 1 || count != pending_record.size()) return 0;
+    const auto bytes = native_read(pending_record.data(), size, count, file);
+    read_record = bytes == pending_record.size();
     return bytes;
 }
 }
@@ -86,10 +112,13 @@ bool install_save_binding(const Game& game, std::string& reason) {
     auto progress = game.address("Toy2::ComputeTokenProgress");
     native_progress = reinterpret_cast<decltype(native_progress)>(progress);
     record = &game.at<Record>("SaveManager::g_save0Data");
-    native_init = reinterpret_cast<decltype(native_init)>(game.address("SaveManager::InitProgressData"));
     native_menu = reinterpret_cast<decltype(native_menu)>(menu);
     native_read = reinterpret_cast<decltype(native_read)>(fread_address);
     if (menu != writer + 0x1b0) return refuse(reason, "Missing native save routines");
+    std::uint8_t setup[0x42];
+    native_tint = reinterpret_cast<decltype(native_tint)>(original_game_callee(menu + 0x42, setup, sizeof(setup)));
+    if (std::memcmp(setup + 0x21, "\x89\x74\x24\x24", 4)) return refuse(reason, "Unrecognized load menu page");
+    if (!register_game_call(menu + 0x42, native_tint, open_menu, reason)) return false;
 
     // The shared load, save and label helpers precede the menu's three inline readers.
     unsigned opens = 0, labels = 0, records = 0;
@@ -106,7 +135,15 @@ bool install_save_binding(const Game& game, std::string& reason) {
             ++labels;
         } else if (target == fread_address && site > menu && *reinterpret_cast<const unsigned char*>(site - 5) == 0x68 &&
                    !std::memcmp(reinterpret_cast<const void*>(site - 4), &record, sizeof(record))) {
-            if (!register_game_call(site, target, read_slot, reason)) return false;
+            // The load page's Cancel arm stores page zero immediately before playing its sound.
+            const auto cancel = site + 0x70;
+            std::uint8_t args[27];
+            const auto sound = original_game_callee(cancel, args, sizeof(args));
+            if (sound != game.address("AudioManager::PlayOneShotSoundGlobal") || std::memcmp(args + 19, "\xc7\x44\x24\x24\0\0\0\0", 8))
+                return refuse(reason, "Unrecognized load menu Cancel");
+            native_sound = reinterpret_cast<decltype(native_sound)>(sound);
+            if (!register_game_call(site, target, read_slot, reason) ||
+                !register_game_call(cancel, native_sound, cancel_load, reason)) return false;
             ++records;
         }
     }
@@ -114,20 +151,17 @@ bool install_save_binding(const Game& game, std::string& reason) {
     return true;
 }
 
-bool run_profile_menu(int mode, bool claimed, std::string& reason) {
-    // ShowSaveScreen transfers live progress before this call and reloads the record after it.
-    const Record previous = *record;
-    if (!claimed) native_init(record);
+bool run_profile_menu(int mode, bool save_loaded, std::string& reason) {
     read_record = false;
-    bool loaded = native_menu(mode) && read_record; // The native flag alone also accepts a failed fopen.
-    if (!claimed) {
-        if (loaded) {
-            std::lock_guard lock(world_mutex);
-            loaded = world.ready && set_game_hooks(GameHooks::gameplay, reason);
-        }
-        if (!loaded) *record = previous;
-    }
-    return loaded;
+    browsing_without_progress = !save_loaded; // Post-level saves call native_menu directly.
+    const int selected = native_menu(mode);
+    browsing_without_progress = false;
+    if (!selected || !read_record) return false; // The native flag alone also accepts a failed fopen.
+    std::lock_guard lock(world_mutex);
+    if (!world.ready) return false;
+    if (!profile_claimed() && !set_game_hooks(GameHooks::gameplay, reason)) return false;
+    *record = pending_record; // ShowSaveScreen restores live progress from this record on return.
+    return true;
 }
 
 bool prepare_save_binding(const std::filesystem::path& profile, std::string& reason) {

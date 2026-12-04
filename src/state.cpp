@@ -42,10 +42,11 @@ bool subset(const std::set<Id>& small, const std::set<Id>& large) {
 }
 
 void count_receipts(const World& state, decltype(World::inventory)& counts,
-                    const std::vector<Receipt>& items, std::size_t first = 0) {
+                    const std::vector<Receipt>& items, std::size_t first, std::size_t end) {
+    require(first <= end && end <= items.size(), "Invalid receipt range");
     std::map<Id, std::string_view> names;
     for (const auto& [name, id] : state.items) names.emplace(id, name);
-    for (std::size_t i = first; i < items.size(); ++i) {
+    for (std::size_t i = first; i < end; ++i) {
         const auto& r = items[i];
         const auto name = names.find(r.item);
         require(name != names.end(), "Unknown received item");
@@ -123,6 +124,8 @@ void check_progress(const Progress& p, const World& state) {
     if (auto mask = p.local.find("shortcuts"); mask != p.local.end()) require(in_range(*mask, 0, all_shortcuts), "Invalid journal shortcut mask");
     if (auto hints = p.local.find("rex_hints"); hints != p.local.end()) require(hints->is_object(), "Invalid journal Rex hints");
     if (auto mode = p.local.find("pending_feed_mode"); mode != p.local.end()) require(in_range(*mode, 0, 3), "Invalid pending item feed mode");
+    if (auto base = p.local.find("pending_feed_base"); base != p.local.end())
+        require(p.local.contains("pending_feed_mode") && (base->is_null() || in_range(*base, -1, 3)), "Invalid pending item feed baseline");
     for (const auto& [key, high] : {std::pair{move_effects::saved_lives, 9}, std::pair{move_effects::saved_health, 20}}) {
         if (auto value = p.local.find(key); value != p.local.end()) require(in_range(*value, 0, high), "Invalid journal lives or health");
     }
@@ -300,7 +303,7 @@ ReceiptResult receive_items(World& state, std::size_t index, const std::vector<R
         require(std::equal(items.begin(), items.begin() + overlap, state.receipts.begin() + index),
                 "Conflicting receipts at the same index");
         auto counts = state.inventory;
-        count_receipts(state, counts, items, overlap);
+        count_receipts(state, counts, items, overlap, items.size());
         state.receipts.insert(state.receipts.end(), items.begin() + overlap, items.end());
         state.inventory.swap(counts);
         return ReceiptResult::ok;
@@ -312,7 +315,7 @@ ReceiptResult receive_items(World& state, std::size_t index, const std::vector<R
 
 void close_profile() { writer.reset(); }
 
-bool initialize_profile(const Config& config, World& state, bool checked_on_connect, std::string& reason) {
+bool initialize_profile(const Config& config, World& state, std::size_t history_size, std::string& reason) {
     close_profile();
     reason.clear();
     try {
@@ -328,19 +331,20 @@ bool initialize_profile(const Config& config, World& state, bool checked_on_conn
             const auto saved = deserialize(*session->bytes, session->room);
             check_history(saved, state);
             // Claims are bounded by the receipts in the same journal, before any new room items.
-            count_receipts(state, state.inventory, saved.items);
+            history_size = saved.items.size();
+            count_receipts(state, state.inventory, saved.items, 0, history_size);
             check_progress(saved, state);
-            count_receipts(state, state.inventory, state.receipts, saved.items.size());
             state.pending_ids = saved.pending;
             for (Id id : state.checked_ids) state.pending_ids.erase(id);
             state.local = saved.local;
             state.finished = saved.goal;
         } else {
             require(!session->marked, "Committed journal is missing; restore it before restarting");
-            count_receipts(state, state.inventory, state.receipts);
+            count_receipts(state, state.inventory, state.receipts, 0, history_size);
             auto& effects = state.local[move_effects::journal] = Json::object();
-            for (const char* name : move_effects::names) effects[name] = checked_on_connect ? state.count(name) : 0;
+            for (const char* name : move_effects::names) effects[name] = state.count(name);
         }
+        count_receipts(state, state.inventory, state.receipts, history_size, state.receipts.size());
         session->commit(state, true);
         writer = std::move(session);
         return true;
@@ -356,7 +360,7 @@ bool persist_profile(const Config& config, const World& state, std::string& reas
         require(writer && writer->room.dump() == room_record(config, state).dump(),
                 "Snapshot does not belong to the authenticated writer on this thread");
         decltype(state.inventory) counts;
-        count_receipts(state, counts, state.receipts);
+        count_receipts(state, counts, state.receipts, 0, state.receipts.size());
         require(state.inventory == counts, "Inventory does not match indexed receipt history");
         writer->commit(state);
         return true;

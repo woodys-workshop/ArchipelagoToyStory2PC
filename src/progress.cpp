@@ -224,7 +224,7 @@ __attribute__((noinline)) void end_of_card() {
     display_card(*reinterpret_cast<const int*>(stack + 0x14), *reinterpret_cast<int*>(stack + 0x44));
 }
 
-bool title_active, leaving_title, claimed, stopped, show_start_ap;
+bool leaving_title, claimed, stopped, show_start_ap;
 
 void reset_progress() {
     auto* save = reinterpret_cast<void*>(map_game->address("SaveManager::g_save0Data"));
@@ -237,7 +237,7 @@ void reset_progress() {
 
 void refuse_hooks(const std::string& reason) {
     stopped = true;
-    set_title_active(false);
+    set_title_connection(ConnectionMode::off);
     log("Archipelago gameplay hooks refused: " + reason);
 }
 
@@ -250,7 +250,7 @@ bool gameplay_hooks(GameHooks wanted) {
 
 int load_profile(int mode) {
     std::string reason;
-    const bool loaded = run_profile_menu(mode, claimed, reason);
+    const bool loaded = run_profile_menu(mode, map_game->at<int>("Toy2::g_saveLoaded") != 0, reason);
     if (!reason.empty()) refuse_hooks(reason);
     if (!claimed) {
         if (loaded) {
@@ -266,9 +266,9 @@ void press_jump_frame() {
     const int next = map_game->at<int>("Toy2::MainMenu::g_nextScreen");
     const bool real = map_game->at<int>("Toy2::g_attractModeTimer") < 0;
     if (real && (!next || next == 2)) {
-        set_title_active(true);
+        set_title_connection(ConnectionMode::retry);
         poll_commands();
-    } else if (!claimed) set_title_active(false);
+    } else if (!claimed) set_title_connection(ConnectionMode::off);
 }
 
 void title_choice(int& next, const char*& text) {
@@ -287,12 +287,12 @@ void title_choice(int& next, const char*& text) {
             text = native_start_text; // Draw already selected Continue for this frame.
         }
         gameplay_hooks(GameHooks::none);
-        set_title_active(false);
+        set_title_connection(ConnectionMode::off);
         if (next == 2 || next == 4) next = 1; // The selected AP game or file menu lost its profile.
     }
     if (!next) {
         leaving_title = false;
-        set_title_active(true);
+        set_title_connection(ConnectionMode::retry);
         poll_commands();
         show_start_ap = !map_game->bad_ini && !stopped && ready && (claimed ? !loaded : online);
         return;
@@ -309,12 +309,15 @@ void title_choice(int& next, const char*& text) {
             }
         } else if (save_binding_ready() && !gameplay_hooks(GameHooks::none)) next = 1;
     }
-    if (!claimed) set_title_active(false);
+    if (!claimed) {
+        const bool passive_menu = next == 3 || next == 5; // Options or Movie Viewer.
+        set_title_connection(passive_menu ? ConnectionMode::keep_online : ConnectionMode::off);
+    }
 }
 
 void title_entry(int y, const char* text, int alpha) {
     if (map_game->at<int>("Toy2::g_attractModeTimer") >= 0) {
-        if (!claimed) set_title_active(false);
+        if (!claimed) set_title_connection(ConnectionMode::off);
         native_menu_text(y, text, alpha);
         return;
     }
@@ -329,11 +332,14 @@ void title_entry(int y, const char* text, int alpha) {
 
 } // namespace
 
-void set_title_active(bool active) {
-    if (title_active == active) return;
-    title_active = active;
-    if (!map_game->bad_ini) set_connection_allowed(active && !stopped);
-    if (!active) close_commands();
+bool profile_claimed() { return claimed; }
+
+void set_title_connection(ConnectionMode mode) {
+    static auto current = ConnectionMode::off;
+    if (current == mode) return;
+    current = mode;
+    if (!map_game->bad_ini) set_connection_mode(stopped ? ConnectionMode::off : mode);
+    if (mode != ConnectionMode::retry) close_commands();
 }
 
 bool install_title_display(Game& game, std::string& reason) {
@@ -353,9 +359,11 @@ bool install_title_display(Game& game, std::string& reason) {
 }
 
 bool install_profile_menu(Game& game, std::string& reason) {
-    const auto run = game.address("Toy2::Run");
-    if (original_game_callee(run + 0xfb) != game.address("SaveManager::InitProgressData") ||
-        original_game_callee(run + 0x105) != game.address("SaveManager::LoadProgressData")) return refuse(reason, "Unrecognized native title reset");
+    for (const char* routine : {"SaveManager::InitProgressData", "SaveManager::LoadProgressData"}) {
+        const auto entry = game.address(routine);
+        if (std::memcmp(reinterpret_cast<const void*>(entry), original_game_code(entry, 8), 8))
+            return refuse(reason, std::string("Native title reset routine changed: ") + routine);
+    }
     return install_save_binding(game, reason) &&
            register_game_call(game.address("Toy2::ShowSaveScreen") + 0x5a, game.address("Toy2::TickSaveMenuMachine"), load_profile, reason);
 }

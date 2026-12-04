@@ -12,6 +12,7 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
     if (text.substr(0, 3) == "\xef\xbb\xbf") text.remove_prefix(3);
     std::string section;
     std::set<std::string> sections, keys;
+    std::string_view server;
     Config config;
     config.directory = directory;
     bool disabled = false;
@@ -62,7 +63,7 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
         }
 
         if (section != "archipelago") return "Place settings under [Archipelago] or [Client].";
-        if (name == "server") config.server = value;
+        if (name == "server") server = value;
         else if (name == "slot") config.player = value;
         else if (name == "password") config.password = value;
         else if (name != "enabled") return "Unknown [Archipelago] setting. Use Enabled, Server, Slot or Password.";
@@ -83,12 +84,12 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
         status.error = "Set Slot in [Archipelago] to your player name.";
         return {};
     }
-    if (config.server.empty()) {
+    if (server.empty()) {
         status.error = "Set Server in [Archipelago] to your room address.";
         return {};
     }
     try {
-        net::endpoint(config.server);
+        config.endpoint = net::endpoint(server);
     } catch (const std::invalid_argument& e) {
         status.error = e.what();
         return {};

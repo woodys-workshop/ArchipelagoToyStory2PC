@@ -2,11 +2,14 @@
 #define __cdecl
 #endif
 #include "../src/progress.cpp"
+static int menu_page; // The native caller's stack local.
+#define NATIVE_MENU_PAGE menu_page
 #include "../src/save_binding.cpp"
 #include "../src/state.hpp"
 
 #include <cassert>
 #include <cstdlib>
+#include <random>
 
 namespace ap {
 namespace {
@@ -15,10 +18,12 @@ std::uint16_t buttons;
 int save_loaded, next_screen, attract_timer = -1, cursor, live_progress, resets;
 Record save_record, profile_record;
 auto& saved_card = save_record[0x139];
-bool hooks = true, allowed;
+bool hooks = true;
+ConnectionMode connection;
 GameHooks installed;
-enum class FileChoice { save, failed_open, short_read, load };
+enum class FileChoice { cancel, failed_open, short_read, cancelled_read, cancel_then_save, lost_profile, load, save };
 FileChoice file_choice;
+const char* selected_slot = "Toy201.sav";
 std::vector<std::string> lines;
 int prefix_x;
 constexpr std::uint16_t jump = 0x4000, right = 0x20;
@@ -66,24 +71,110 @@ void capture(const char* text, int y, int x) {
     }
 }
 
+std::string slot_bytes(const std::string& label, const Record& data) {
+    const auto length = static_cast<std::uint32_t>(label.size());
+    return std::string(reinterpret_cast<const char*>(&length), sizeof(length)) + label +
+           std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+std::string contents(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    assert(file);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+bool write_slot(const char* name, const std::string& bytes) {
+    auto* file = reinterpret_cast<std::FILE*>(open_slot(name, "wb"));
+    if (!file) return false;
+    assert(std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size());
+    assert(!std::fclose(file));
+    return true;
+}
+
 void title_menu() {
+    namespace fs = std::filesystem;
+    const auto old_dir = fs::current_path();
+    const auto dir = fs::temp_directory_path() / ("ts2-save-test-" + std::to_string(std::random_device{}()));
+    assert(fs::create_directory(dir));
+    fs::current_path(dir);
     hooks = false;
     record = &save_record;
-    native_init = [](void* p) { assert(p == record); saved_card = 0; };
-    native_read = [](void* p, std::size_t size, std::size_t count, GameFile*) {
-        assert(size == 1 && count == profile_record.size());
-        if (file_choice == FileChoice::short_read) --count;
-        std::memcpy(p, profile_record.data(), count);
-        return count;
+    native_open = [](const char* path, const char* mode) { return reinterpret_cast<GameFile*>(std::fopen(path, mode)); };
+    native_read = [](void* p, std::size_t size, std::size_t count, GameFile* file) {
+        return std::fread(p, size, count, reinterpret_cast<std::FILE*>(file));
     };
+    std::string reason;
+    assert(prepare_save_binding(dir / "profile", reason));
+    const auto saves = dir / "profile/saves";
+    save_record.fill(0x17);
+    const auto ordinary = slot_bytes("ordinary", save_record);
+    assert(write_slot("Toy201.sav", ordinary));
+    profile_record.fill(0x45);
+    profile_record[0x139] = 11;
+    const auto existing = slot_bytes("AP", profile_record);
+    std::ofstream(saves / "Toy201.sav", std::ios::binary) << existing;
+    Record other_record;
+    other_record.fill(0x67);
+    other_record[0x139] = 7;
+    const auto other = slot_bytes("AP 7", other_record);
+    std::ofstream(saves / "Toy207.sav", std::ios::binary) << other;
+
+    native_tint = [](int, int, int, int) {};
+    native_sound = [](int, int, int, int) { return 0; };
     native_menu = [](int mode) {
-        assert(mode == 0 && hooks);
+        assert(hooks);
+        menu_page = 0;
+        open_menu(128, 128, 128, 12);
+        const bool load_only = !mode && (!claimed || !save_loaded);
+        assert(menu_page == (load_only ? 1 : 0));
+        if (mode) menu_page = 2;
+        if (load_only) {
+            for (int i = 1; i <= 8; ++i) {
+                const auto name = "Toy20" + std::to_string(i) + ".sav";
+                assert(!open_slot(name.c_str(), "wb"));
+            }
+        }
         if (file_choice == FileChoice::save) {
-            assert(!saved_card && live_progress == 123); // Only the clean record could be written to an AP slot.
+            assert(write_slot(selected_slot, slot_bytes("AP", *record)) == !load_only);
             return 0;
         }
-        if (file_choice != FileChoice::failed_open) read_slot(record, 1, record->size(), nullptr);
-        return 1; // The native menu accepts a named slot even if opening or reading it failed.
+        auto cancel = [load_only] {
+            menu_page = 0; // The native load page stores zero before playing the Cancel sound.
+            cancel_load(2, 4608, 80, 80);
+            assert(menu_page == (load_only ? 3 : 0));
+        };
+        if (file_choice == FileChoice::cancel) {
+            cancel();
+            return 0;
+        }
+        auto failed_open = [] {
+            const fs::path named = "profile/saves/Toy207.sav";
+            fs::rename(named, "parked.sav"); // The native menu already read this slot's label.
+            assert(!open_slot("Toy207.sav", "rb"));
+            fs::rename("parked.sav", named);
+        };
+        if (file_choice == FileChoice::failed_open) {
+            failed_open();
+            return 1;
+        }
+        auto* stream = open_slot(selected_slot, "rb");
+        auto* file = reinterpret_cast<std::FILE*>(stream);
+        std::uint32_t size = 0;
+        assert(file && std::fread(&size, sizeof(size), 1, file) == 1);
+        const bool short_read = file_choice == FileChoice::short_read;
+        assert(!std::fseek(file, size + short_read, SEEK_CUR));
+        assert(read_slot(record, 1, record->size(), stream) == record->size() - short_read);
+        assert(!std::fclose(file));
+        if (file_choice == FileChoice::cancelled_read || file_choice == FileChoice::cancel_then_save) {
+            assert(read_record);
+            cancel(); // Jump and Cancel are independent branches in one frame.
+            if (menu_page == 0) {
+                if (file_choice == FileChoice::cancel_then_save) assert(write_slot("Toy202.sav", slot_bytes("AP", *record)));
+                else failed_open();
+            }
+        }
+        if (file_choice == FileChoice::lost_profile) world.ready = false;
+        return 1; // The native success flag survives Cancel and also accepts a failed fopen.
     };
     native_start_text = "start game";
     native_title_render = [] {};
@@ -101,19 +192,29 @@ void title_menu() {
         assert((lines == std::vector<std::string>{first, footer}));
     };
     const auto footer = "v " TS2AP_VERSION;
-    world.ready = world.online = false;
+    world.ready = world.online = true;
     press_jump_frame();
-    assert(allowed && !hooks);
+    assert(connection == ConnectionMode::retry && !hooks);
     next_screen = 1; // Press Jump timed out without drawing the first row.
     press_jump_frame();
-    assert(!allowed && !hooks);
+    assert(connection == ConnectionMode::off && !hooks);
     next_screen = 0;
+    press_jump_frame();
+    assert(connection == ConnectionMode::retry);
+    attract_timer = 30;
+    lines.clear();
+    title_entry(120, "start game", 128);
+    assert(lines == std::vector<std::string>{"start game"} && connection == ConnectionMode::off && !hooks);
+    press_jump_frame();
+    assert(connection == ConnectionMode::off);
+    attract_timer = -1;
+    world.ready = world.online = false;
     check("start game", "start game", footer);
     world.ready = world.online = true;
     next_screen = 2; // Authentication completed between the displayed label and Jump.
     check("start game", "start game", footer);
     check("start game", "start game", footer);
-    assert(!allowed && !hooks && !resets && next_screen == 2);
+    assert(connection == ConnectionMode::off && !hooks && !resets && next_screen == 2);
 
     next_screen = 0;
     save_loaded = 1;
@@ -121,33 +222,58 @@ void title_menu() {
     saved_card = live_progress = 123;
     world.online = false;
     check("continue game", "continue game", footer);
-    assert(allowed && !hooks);
+    assert(connection == ConnectionMode::retry && !hooks);
     next_screen = 4; // A personal Load Game keeps its slots even if login completes during the fade.
     world.online = true;
     check("continue game", "continue game", footer);
-    assert(!allowed && !hooks);
+    assert(connection == ConnectionMode::off && !hooks);
     next_screen = 0;
     check("continue game", "start ap", footer);
     next_screen = 3;
     check("continue game", "start ap", footer);
-    assert(!allowed && !hooks);
-    for (auto failed : {FileChoice::save, FileChoice::failed_open, FileChoice::short_read}) {
+    world.online = false; // The room drops while Options is open.
+    next_screen = 0;
+    check("continue game", "continue game", footer);
+    assert(connection == ConnectionMode::retry && !hooks && !resets && live_progress == 123);
+    world.online = true;
+    const auto before = save_record;
+    for (auto failed : {FileChoice::cancel, FileChoice::failed_open, FileChoice::short_read, FileChoice::cancelled_read, FileChoice::lost_profile}) {
         next_screen = 0;
         check("continue game", "start ap", footer);
         next_screen = 4;
         check("continue game", "start ap", footer);
-        assert(!allowed && hooks && installed == GameHooks::profile_menu);
+        assert(connection == ConnectionMode::off && hooks && installed == GameHooks::profile_menu);
+        assert(!open_slot("Toy201.sav", "wb") && !open_slot("Toy208.sav", "wb"));
+        assert(write_slot("Toy200.sav", "settings") && write_slot("Toy299.sav", "controls"));
+        assert(contents("Toy200.sav") == "settings" && contents("Toy299.sav") == "controls");
         file_choice = failed;
         assert(!load_profile(0) && !hooks && !claimed);
-        assert(save_loaded && cursor == 6 && saved_card == 123 && live_progress == 123 && !resets);
+        assert(save_loaded && cursor == 6 && save_record == before && live_progress == 123 && !resets);
+        assert(contents("Toy201.sav") == ordinary && contents(saves / "Toy201.sav") == existing);
+        assert(contents(saves / "Toy207.sav") == other);
+        assert(std::distance(fs::directory_iterator(saves), fs::directory_iterator{}) == 2);
     }
 
+    world.ready = true;
+    for (int menu : {3, 5}) {
+        next_screen = 0;
+        check("continue game", "start ap", footer);
+        next_screen = menu;
+        check("continue game", "start ap", footer);
+        assert(connection == ConnectionMode::keep_online && !hooks && !claimed);
+    }
     next_screen = 0;
     check("continue game", "start ap", footer);
     next_screen = 2;
     check("continue game", "start ap", footer);
     check("start game", "start ap", footer);
-    assert(allowed && hooks && claimed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 1);
+    assert(connection == ConnectionMode::retry && hooks && claimed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 1);
+    saved_card = live_progress = 3;
+    selected_slot = "Toy202.sav";
+    file_choice = FileChoice::save;
+    assert(!native_menu(1)); // Post-level first save, before any native Continue flag.
+    const auto first_save = slot_bytes("AP", save_record);
+    assert(contents(saves / "Toy202.sav") == first_save && !fs::exists("Toy202.sav"));
     save_loaded = 1;
     cursor = 6;
     saved_card = live_progress = 42;
@@ -156,15 +282,19 @@ void title_menu() {
     check("continue game", "continue game", footer);
     next_screen = 2;
     check("continue game", "continue game", footer);
-    assert(allowed && hooks && live_progress == 42 && resets == 1);
+    assert(connection == ConnectionMode::retry && hooks && live_progress == 42 && resets == 1);
 
     world.ready = false; // Terminal refusal of a claimed profile.
     next_screen = 0;
     check("continue game", "start game", footer);
-    assert(!hooks && !claimed && !allowed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 2);
-    next_screen = 4;
-    check("start game", "start game", footer);
-    assert(next_screen == 4 && !hooks && resets == 2);
+    assert(!hooks && !claimed && connection == ConnectionMode::off && !save_loaded && !cursor && !saved_card && !live_progress && resets == 2);
+    for (int choice : {2, 4}) {
+        next_screen = 0;
+        check("start game", "start game", footer);
+        next_screen = choice;
+        check("start game", "start game", footer);
+        assert(next_screen == choice && !hooks && connection == ConnectionMode::off && resets == 2);
+    }
 
     next_screen = 0;
     stopped = false;
@@ -178,23 +308,71 @@ void title_menu() {
     next_screen = 4;
     check("native", "rsaqs ap", "c " TS2AP_VERSION);
     world.online = false;
+    selected_slot = "Toy201.sav";
     file_choice = FileChoice::load;
-    profile_record[0x139] = 70;
-    assert(load_profile(0) && !allowed && hooks && claimed && installed == GameHooks::gameplay);
+    assert(load_profile(0) && connection == ConnectionMode::off && hooks && claimed && installed == GameHooks::gameplay);
+    assert(save_record == profile_record && contents(saves / "Toy201.sav") == existing);
     live_progress = saved_card; // ShowSaveScreen reloads the record after the file menu.
     save_loaded = 1;
     next_screen = 0;
     check("native continue", "native continue", "c " TS2AP_VERSION);
-    assert(allowed);
+    assert(connection == ConnectionMode::retry);
     next_screen = 4;
     check("native continue", "native continue", "c " TS2AP_VERSION);
-    assert(load_profile(0) && allowed);
+    selected_slot = "Toy207.sav";
+    assert(load_profile(0) && connection == ConnectionMode::retry && save_record == other_record);
+    live_progress = saved_card;
     next_screen = 0;
     check("native continue", "native continue", "c " TS2AP_VERSION);
     next_screen = 2;
     check("native continue", "native continue", "c " TS2AP_VERSION);
-    assert(live_progress == 70 && resets == 2);
+    assert(live_progress == 7 && resets == 2);
 
+    cursor = 8; // Level-select Cancel retains the Continue flag and the selected card.
+    next_screen = 0;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    next_screen = 4;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    selected_slot = "Toy201.sav";
+    file_choice = FileChoice::cancelled_read;
+    assert(!load_profile(0) && save_record == other_record && contents(saves / "Toy202.sav") == first_save);
+    file_choice = FileChoice::cancel_then_save;
+    assert(!load_profile(0) && save_record == other_record && contents(saves / "Toy202.sav") == slot_bytes("AP", other_record));
+    assert(claimed && save_loaded && cursor == 8 && live_progress == 7);
+    file_choice = FileChoice::save;
+    saved_card = 5;
+    assert(!load_profile(0) && claimed && installed == GameHooks::gameplay);
+    const auto updated = slot_bytes("AP", save_record);
+    assert(contents(saves / "Toy201.sav") == updated);
+
+    save_loaded = cursor = live_progress = 0; // Quit to Title, Game Over and credits reset native progress.
+    save_record.fill(0);
+    const auto fresh = save_record;
+    next_screen = 0;
+    check("native start", "rsaqs ap", "c " TS2AP_VERSION);
+    next_screen = 4;
+    check("native start", "rsaqs ap", "c " TS2AP_VERSION);
+    assert(!load_profile(0) && contents(saves / "Toy201.sav") == updated); // Forced Save from reset RAM.
+    selected_slot = "Toy208.sav";
+    assert(!load_profile(0) && !fs::exists(saves / "Toy208.sav"));
+    selected_slot = "Toy207.sav";
+    file_choice = FileChoice::cancelled_read;
+    assert(!load_profile(0) && claimed && !save_loaded && save_record == fresh && connection == ConnectionMode::retry);
+    assert(contents(saves / "Toy207.sav") == other && contents("Toy201.sav") == ordinary && !fs::exists("Toy202.sav"));
+
+    file_choice = FileChoice::load;
+    assert(load_profile(0) && save_record == other_record && world.ready && !world.online);
+    save_loaded = 1;
+    live_progress = saved_card;
+    selected_slot = "Toy208.sav";
+    file_choice = FileChoice::save;
+    assert(!native_menu(1) && contents(saves / "Toy208.sav") == slot_bytes("AP", other_record));
+    selected_slot = "Toy201.sav";
+    file_choice = FileChoice::lost_profile;
+    assert(!load_profile(0) && !world.ready && claimed && save_loaded && save_record == other_record);
+    assert(contents(saves / "Toy201.sav") == updated && contents(saves / "Toy207.sav") == other);
+
+    world.ready = true;
     next_screen = 0;
     check("native continue", "native continue", "c " TS2AP_VERSION);
     next_screen = 5; // Movie Viewer reads the live save record.
@@ -203,6 +381,8 @@ void title_menu() {
     native_start_text = "native start";
     check("native continue", "native start", "c " TS2AP_VERSION);
     assert(next_screen == 5 && !hooks && !claimed && !save_loaded && !saved_card && !live_progress && resets == 3);
+    fs::current_path(old_dir);
+    fs::remove_all(dir);
 }
 
 void sample(int card, std::uint16_t pressed = 0) {
@@ -310,7 +490,9 @@ std::uintptr_t Game::address(std::string_view name) const {
     if (name == "Toy2::g_attractModeTimer") return reinterpret_cast<std::uintptr_t>(&attract_timer);
     if (name == "Toy2::LevelSelect::g_levelSelectCursor") return reinterpret_cast<std::uintptr_t>(&cursor);
     if (name == "SaveManager::g_save0Data") return reinterpret_cast<std::uintptr_t>(record);
-    if (name == "SaveManager::InitProgressData") return reinterpret_cast<std::uintptr_t>(native_init);
+    if (name == "SaveManager::InitProgressData") return reinterpret_cast<std::uintptr_t>(+[](void* p) {
+        assert(p == record); saved_card = 0;
+    });
     if (name == "SaveManager::LoadProgressData") return reinterpret_cast<std::uintptr_t>(+[](void* p) {
         assert(p == record); live_progress = saved_card; ++resets;
     });
@@ -318,7 +500,8 @@ std::uintptr_t Game::address(std::string_view name) const {
 }
 bool save_binding_ready() { return hooks; }
 bool set_game_hooks(GameHooks wanted, std::string&) { installed = wanted; hooks = wanted != GameHooks::none; return true; }
-void set_connection_allowed(bool enabled) { allowed = enabled; }
+void set_connection_mode(ConnectionMode mode) { connection = mode; }
+const std::uint8_t* original_game_code(std::uintptr_t, std::size_t) { std::abort(); }
 std::uintptr_t original_game_callee(std::uintptr_t, std::uint8_t*, std::size_t) { std::abort(); }
 int Game::file() const { return 16; }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }

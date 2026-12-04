@@ -29,6 +29,7 @@ constexpr int max_slots = 65535;
 
 std::condition_variable connection_changed;
 std::shared_ptr<net::ConnectionPermission> connection_permission;
+bool retry_allowed;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -134,7 +135,10 @@ struct Room {
     std::shared_ptr<CommandRoom> command_room = std::make_shared<CommandRoom>();
     std::map<int, std::string>& players = command_room->aliases;
     std::map<int, std::string>& games = command_room->games;
-    bool needs_password = false, catalog = false, live = false, syncing = false, checked_on_connect = false;
+    bool needs_password = false, catalog = false, live = false;
+    std::optional<size_t> sync_size; // While the ordered Get is outstanding, a nonzero minimum still needs a full replay.
+    std::optional<size_t> bundled_history; // Historical prefix in the index-zero packet bundled with Connected.
+    std::set<Id> checked_on_connect;
     // marker: the random ID that the first PC client of this slot stored in the room. It identifies the room instance.
     std::string marker_key, coins_key, shortcuts_key, rex_hints_key, status_key, marker;
     std::string feed_key;
@@ -154,7 +158,8 @@ struct Room {
     size_t foreign_names = 0;
     Json remote_coins = Json::object();
     Json rex_hints = Json::object();
-    int remote_feed = -1, sent_feed = -1; // At most one feed replace awaits a SetReply.
+    int login_feed = -1, sent_feed = -1;
+    std::optional<std::uint64_t> feed_query; // Menu revision at the outstanding Get.
     int remote_shortcuts = 0;
     bool remote_goal = false, storage_read = false;
     double own_death = 0; // The room echoes this client's DeathLink.
@@ -226,7 +231,7 @@ struct Room {
         staged.options = p.at("slot_data");
         staged.active_ids = location_set(p.at("missing_locations"));
         staged.checked_ids = location_set(p.at("checked_locations"));
-        checked_on_connect = !staged.checked_ids.empty(); // RoomUpdate can add a peer's first check before activation.
+        checked_on_connect = staged.checked_ids;
         for (Id id : staged.checked_ids) require(staged.active_ids.insert(id).second, "Location is both checked and missing");
         std::string reason;
         if (!validate_slot(staged, reason)) throw std::runtime_error("Unsupported slot: " + reason);
@@ -298,19 +303,19 @@ struct Room {
               {"tags", {"AP"}}, {"slot_data", true}, {"version", {{"class", "Version"}, {"major", 0}, {"minor", 6}, {"build", 8}}}});
     }
 
-    bool apply_items(World& target, size_t index, const std::vector<Receipt>& batch) {
-        if (syncing && index != 0) return false;
+    void request_sync(size_t size) {
+        if (!sync_size) socket.send(Json::array({{{"cmd", "Sync"}}, {{"cmd", "Get"}, {"keys", {marker_key}}, {"pc_sync", true}}}).dump());
+        sync_size = std::max(sync_size.value_or(0), size);
+    }
+
+    void apply_items(World& target, size_t index, const std::vector<Receipt>& batch) {
         std::string reason;
         const auto result = receive_items(target, index, batch, reason);
         if (result == ReceiptResult::invalid) throw std::runtime_error("Invalid item history: " + reason);
-        if (result == ReceiptResult::ok) {
-            syncing = false;
-            return true;
-        }
-        syncing = true;
-        send({{"cmd", "Sync"}});
-        log("Item history has a gap; requested a full Sync.");
-        return false;
+        if (result == ReceiptResult::gap || (index != 0 && sync_size.value_or(0))) {
+            if (!sync_size) log("Item history has a gap; requested a full Sync.");
+            request_sync(index + batch.size());
+        } else if (index == 0 && sync_size && batch.size() >= *sync_size) *sync_size = 0;
     }
 
     void received_items(const Json& p) {
@@ -325,32 +330,31 @@ struct Room {
             require(!r.player || games.count(r.player), "Unknown source slot in ReceivedItems");
             batch.push_back(r);
         }
-        if (!live) {
-            apply_items(staged, index, batch);
-        } else {
-            World next;
-            std::uint64_t revision;
-            {
-                std::lock_guard lock(world_mutex);
-                revision = item_feed_revision();
-                next = world;
-            }
-            const auto previous = next.receipts.size();
-            if (!apply_items(next, index, batch) || next.receipts.size() == previous) return;
-            for (size_t i = previous; i < next.receipts.size(); ++i) {
-                if (next.receipts[i].location > 0) request_names(next.receipts[i].player);
-            }
-            save(config, next);  // Do not expose the new receipts to game frames until their journal write succeeds.
+        if (!live) return apply_items(staged, index, batch);
+
+        World next;
+        std::uint64_t revision;
+        {
             std::lock_guard lock(world_mutex);
-            world.inventory = std::move(next.inventory);
-            world.receipts = std::move(next.receipts);
-            if (revision != item_feed_revision()) return;
-            for (size_t i = previous; i < world.receipts.size(); ++i) {
-                const auto& item = world.receipts[i];
-                const HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)},
-                                   {" from "}, {player_name(item.player), HudColor::cyan}};
-                if (!queue_overlay(world, OverlayCategory::received, line)) break;
-            }
+            revision = item_feed_revision();
+            next = world;
+        }
+        const auto previous = next.receipts.size();
+        apply_items(next, index, batch);
+        if (next.receipts.size() == previous || sync_size.value_or(0)) return;
+        for (size_t i = previous; i < next.receipts.size(); ++i) {
+            if (next.receipts[i].location > 0) request_names(next.receipts[i].player);
+        }
+        save(config, next); // Publish only the receipts; game frames can change local progress during the write.
+        std::lock_guard lock(world_mutex);
+        world.inventory = std::move(next.inventory);
+        world.receipts = std::move(next.receipts);
+        if (!world.online || revision != item_feed_revision()) return;
+        for (size_t i = previous; i < world.receipts.size(); ++i) {
+            const auto& item = world.receipts[i];
+            const HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)},
+                               {" from "}, {player_name(item.player), HudColor::cyan}};
+            if (!queue_overlay(world, OverlayCategory::received, line)) break;
         }
     }
 
@@ -384,6 +388,50 @@ struct Room {
         }
     }
 
+    void observe_feed(World& target, int mode, bool queried_choice) const {
+        auto& local = target.local;
+        if (local.contains("pending_feed_mode") && !local.contains("pending_feed_base")) {
+            // A legacy pending choice may have been sent against the last journaled room value.
+            const auto previous = local.value("feed_mode", Json());
+            local["pending_feed_base"] = in_range(previous, 0, 3) ? previous.get<int>() : -1;
+        }
+        if (mode < 0) return;
+        local["feed_mode"] = mode;
+        const auto base = local.find("pending_feed_base");
+        if (base == local.end() || (base->is_null() && !queried_choice)) return;
+        // A third value supersedes a possibly delivered write. An unsent choice still belongs to the player.
+        if (local.at("pending_feed_mode") == mode || (!base->is_null() && *base != mode)) {
+            local.erase("pending_feed_mode");
+            local.erase(base);
+        }
+    }
+
+    void feed_reply(const Json& value, bool retrieved) {
+        const int mode = in_range(value, 0, 3) ? value.get<int>() : -1;
+        World snapshot;
+        {
+            std::lock_guard lock(world_mutex);
+            if (!live || !world.online) return;
+            if (retrieved) {
+                if (std::exchange(feed_query, std::nullopt) != item_feed_revision()) return;
+            } else {
+                if (sent_feed < 0 || mode != sent_feed) return;
+                sent_feed = -1;
+            }
+            const int previous = feed_mode(world);
+            observe_feed(world, mode, retrieved);
+            if (previous != feed_mode(world)) reset_item_feed();
+            if (retrieved) {
+                sent_feed = world.local.value("pending_feed_mode", -1);
+                if (sent_feed >= 0) world.local["pending_feed_base"] = mode;
+            }
+            snapshot = world;
+        }
+        // Commit the observed baseline before Set, and retire an acknowledged intent before handling another packet.
+        save(config, snapshot);
+        if (sent_feed >= 0) send(set_value(feed_key, 3, "replace", sent_feed, true));
+    }
+
     void merge_storage(World& target) const {
         if (!coins_key.empty()) target.local["coins"].update(remote_coins);
         if (!shortcuts_key.empty()) {
@@ -391,18 +439,8 @@ struct Room {
             mask = (mask.is_null() ? 0 : number(mask, 0, all_shortcuts)) | remote_shortcuts;
         }
         if (!rex_hints.empty()) target.local["rex_hints"].update(rex_hints);
-        if (remote_feed >= 0) {
-            target.local["feed_mode"] = remote_feed;
-            if (sent_feed < 0 && target.local.value("pending_feed_mode", -1) == remote_feed)
-                target.local.erase("pending_feed_mode");
-        }
+        if (!live) observe_feed(target, login_feed, false);
         target.finished |= remote_goal;
-    }
-
-    void merge_live_storage() const { // world_mutex held
-        const int previous = feed_mode(world);
-        merge_storage(world);
-        if (feed_mode(world) != previous) reset_item_feed();
     }
 
     void read_command_groups(const Json& value, const Names& catalog, CommandRoom::Groups& dest) {
@@ -445,9 +483,8 @@ struct Room {
             for (const auto& [level, spot] : staged.options.at("rex_spots").items()) {
                 if (value.contains(level)) rex_hints[level] = spot;
             }
-        } else if (key == feed_key) {
-            remote_feed = in_range(value, 0, 3) ? value.get<int>() : -1;
-            if (sent_feed == remote_feed) sent_feed = -1;
+        } else if (!live && key == feed_key) {
+            login_feed = in_range(value, 0, 3) ? value.get<int>() : -1;
         } else if (key == status_key) {
             remote_goal |= !value.is_null() && number(value, 0, status_goal) == status_goal;
             if (!live) command_room->lobby_ready = value == status_ready;
@@ -457,10 +494,23 @@ struct Room {
     void storage(const Json& p, bool retrieved) {
         require(staged.slot > 0, "Storage reply before Connected");
         if (!retrieved) {
-            stored_value(text(p.at("key"), 512), p.at("value"));
+            const auto& key = text(p.at("key"), 512);
+            if (key == feed_key) return feed_reply(p.at("value"), false);
+            stored_value(key, p.at("value"));
         } else {
             const auto& keys = p.at("keys");
             require(keys.is_object() && keys.size() <= 64, "Invalid Retrieved keys");
+            if (p.contains("pc_feed")) {
+                if (feed_query && p.at("pc_feed") == *feed_query) feed_reply(keys.at(feed_key), true);
+                return;
+            }
+            if (p.contains("pc_sync")) {
+                require(sync_size && p.at("pc_sync") == true, "Unexpected item Sync reply");
+                stored_value(marker_key, keys.at(marker_key));
+                require(*sync_size == 0, "Room lost indexed item history during Sync");
+                sync_size.reset();
+                return;
+            }
             if (p.contains("pc_heartbeat")) {
                 require(keys.contains(marker_key) && keys.at(marker_key) == marker, "Room identity marker changed during play");
                 if (p.at("pc_heartbeat") == heartbeat_id) reply_due = {};
@@ -469,6 +519,8 @@ struct Room {
                     require(key->empty() || keys.contains(*key), "Incomplete AP room storage response");
                 }
                 storage_read = true;
+                // Stock omits ReceivedItems for an empty Sync. The ordered Get distinguishes empty from not yet received.
+                if (!bundled_history && !sync_size) request_sync(staged.receipts.size());
             }
             for (const auto& [key, value] : keys.items()) stored_value(key, value);
             if (storage_read && marker.empty()) {
@@ -482,7 +534,7 @@ struct Room {
         }
         if (live) {
             std::lock_guard lock(world_mutex);
-            if (world.online) merge_live_storage();
+            if (world.online) merge_storage(world);
         }
     }
 
@@ -498,7 +550,13 @@ struct Room {
             next = staged;
             next.command_room = command_room;
             next.local["room_id"] = marker;
-            if (!initialize_profile(config, next, checked_on_connect, reason)) throw std::runtime_error("Cannot open AP profile: " + reason);
+            size_t played = bundled_history.value_or(0);
+            for (size_t i = played; i < next.receipts.size(); ++i) {
+                // A receipt from an already checked location in our slot also dates every earlier index.
+                const auto& item = next.receipts[i];
+                if (item.player == next.slot && checked_on_connect.count(item.location)) played = i + 1;
+            }
+            if (!initialize_profile(config, next, played, reason)) throw std::runtime_error("Cannot open AP profile: " + reason);
             try {
                 permission.check();
                 merge_storage(next);
@@ -529,11 +587,14 @@ struct Room {
             acknowledge(world, staged.checked_ids);
             world.receipts = std::move(next.receipts);
             world.inventory = std::move(next.inventory);
-            merge_live_storage();
+            const int previous = feed_mode(world);
+            merge_storage(world);
+            if (feed_mode(world) != previous) reset_item_feed();
             permission.check();
             world.command_room = command_room;
             world.online = true;
         }
+        checked_on_connect.clear();
         live = true;
         for (const auto& item : staged.receipts) if (item.location > 0) request_names(item.player);
         heartbeat = Clock::now() + 10s;
@@ -770,7 +831,7 @@ struct Room {
             heartbeat = now + 10s;
             reply_due = now + 8s;
         }
-        if (syncing) return;
+        if (sync_size) return;
         const auto& saved = committed_progress();
         std::vector<Id> checks;
         for (Id id : saved.pending) {
@@ -836,12 +897,9 @@ struct Room {
             // Keep in-flight packets in the bounded queue so later publications can coalesce with them.
             queued = world.outgoing;
             const int mode = local.value("pending_feed_mode", -1);
-            if (mode >= 0 && sent_feed < 0 && world.local.value("pending_feed_mode", -1) == mode) {
-                if (mode == remote_feed) world.local.erase("pending_feed_mode");
-                else {
-                    sent_feed = mode;
-                    queued.push_back(set_value(feed_key, 3, "replace", mode, true));
-                }
+            if (mode >= 0 && !feed_query && sent_feed < 0 && world.local.value("pending_feed_mode", -1) == mode) {
+                feed_query = item_feed_revision();
+                queued.push_back({{"cmd", "Get"}, {"keys", {feed_key}}, {"pc_feed", *feed_query}});
             }
         }
         for (const auto& packet : queued) {
@@ -860,11 +918,17 @@ struct Room {
             permission.check();
             if (bytes) {
                 auto packets = parse_json(*bytes);
+                bool after_connect = false;
                 for (const auto& p : array(packets, 4096)) {
                     permission.check();
                     packet(p);
+                    const auto& cmd = p.at("cmd");
+                    // Stock AP bundles a nonempty login history immediately after Connected in the same message.
+                    if (after_connect && cmd == "ReceivedItems" && !staged.receipts.empty())
+                        bundled_history = checked_on_connect.empty() ? 0 : staged.receipts.size();
+                    after_connect = cmd == "Connected";
                 }
-                if (!live && storage_read && !marker.empty() && !syncing) activate(permission);
+                if (!live && storage_read && !marker.empty() && !sync_size) activate(permission);
             }
             const auto now = Clock::now();
             if (!live && now >= deadline) throw net::TransportError("Timed out authenticating the Toy Story 2 slot");
@@ -891,13 +955,12 @@ bool log_if_allowed(const net::ConnectionPermission& visit, std::string_view mes
     return visit.allowed;
 }
 
-std::unique_ptr<net::WebSocket> connect(const Config& config, const net::Endpoint& address,
-                                        const std::shared_ptr<net::ConnectionPermission>& permission) {
+std::unique_ptr<net::WebSocket> connect(const Config& config, const std::shared_ptr<net::ConnectionPermission>& visit) {
     // A canceled DNS, TLS or HTTP upgrade can still be unwinding when the next title visit starts.
-    std::packaged_task open([address, permission] { return std::make_unique<net::WebSocket>(address, permission); });
+    std::packaged_task open([endpoint = config.endpoint, visit] { return std::make_unique<net::WebSocket>(endpoint, visit); });
     auto result = open.get_future();
     std::thread(std::move(open)).detach();
-    while (permission->allowed) {
+    while (visit->allowed) {
         if (result.wait_for(100ms) == std::future_status::ready) return result.get();
         checkpoint(config);
     }
@@ -906,6 +969,7 @@ std::unique_ptr<net::WebSocket> connect(const Config& config, const net::Endpoin
 }
 
 void suspend_connection() { // world_mutex orders revocation with Room::activate's publication.
+    retry_allowed = false;
     if (connection_permission) {
         connection_permission->revoke();
         connection_permission.reset();
@@ -914,28 +978,30 @@ void suspend_connection() { // world_mutex orders revocation with Room::activate
     connection_changed.notify_one();
 }
 
-void set_connection_allowed(bool allowed) {
+void set_connection_mode(ConnectionMode mode) {
     std::lock_guard lock(world_mutex);
-    if (allowed == static_cast<bool>(connection_permission)) return;
-    if (!allowed) return suspend_connection();
-    connection_permission = std::make_shared<net::ConnectionPermission>();
-    connection_changed.notify_one();
+    if (mode == ConnectionMode::retry) {
+        if (!connection_permission) connection_permission = std::make_shared<net::ConnectionPermission>();
+        retry_allowed = true;
+        connection_changed.notify_one();
+    } else if (mode == ConnectionMode::keep_online && world.online) {
+        retry_allowed = false;
+    } else if (connection_permission) suspend_connection();
 }
 
 // A TransportError reconnects with backoff. Any other exception stops the client until the game restarts.
 void run_network(const Config& config) {
     try {
-        const auto address = net::endpoint(config.server);
         const std::string client_id = random_id();
         for (;;) {
             std::unique_lock lock(world_mutex);
-            connection_changed.wait(lock, [] { return connection_permission && connection_permission->allowed; });
+            connection_changed.wait(lock, [] { return retry_allowed; });
             const auto visit = connection_permission;
             lock.unlock();
             auto delay = 1s;
             while (log_if_allowed(*visit, "Connecting to the Archipelago server...")) {
                 try {
-                    auto socket = connect(config, address, visit);
+                    auto socket = connect(config, visit);
                     if (!socket || !visit->allowed) break;
                     Room room{config, *socket, client_id};
                     try { room.run(*visit); }
@@ -950,6 +1016,7 @@ void run_network(const Config& config) {
                         std::lock_guard guard(world_mutex);
                         if (!visit->allowed) break;
                         disconnected();
+                        if (!retry_allowed) break;
                     }
                     const auto message = std::string(error.what()) + ". Reconnecting in " + std::to_string(delay.count()) + "s.";
                     if (!log_if_allowed(*visit, message)) break;

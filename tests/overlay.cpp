@@ -15,7 +15,7 @@ static int software = 0, hints_frames = 0, hints_closes = 0;
 static std::uint32_t pixels[256 * 256];
 static hud_font::BitmapNode atlas{};
 static hud_font::TextureSlot slot{{}, 75, &atlas};
-static int subtitle = 0;
+static int subtitle = 0, subtitle_anim = 4096;
 static std::int16_t paused = 0;
 static bool gameplay = true;
 bool in_gameplay_frame() { return gameplay; }
@@ -94,6 +94,7 @@ std::uintptr_t Game::address(std::string_view key) const {
     if (key == "NGNLoader::GetTextureDataByIndex") return reinterpret_cast<std::uintptr_t>(&texture_slot);
     if (key == "Renderer::g_isSoftwareRendering") return reinterpret_cast<std::uintptr_t>(&software);
     if (key == "Toy2::Dialogue::g_unk50A518") return reinterpret_cast<std::uintptr_t>(&subtitle);
+    if (key == "Toy2::Dialogue::g_subtitleBoxAnim") return reinterpret_cast<std::uintptr_t>(&subtitle_anim);
     if (key == "Toy2::g_isPaused") return reinterpret_cast<std::uintptr_t>(&paused);
     return 0;
 }
@@ -251,7 +252,7 @@ static std::string row_text(const Row& row) {
     return text;
 }
 
-static void dialogue() {
+static void dialogue(Game& game) {
     notices = items = {};
     subtitle = 1;
     world.npc_dialogue.file = 1;
@@ -269,9 +270,15 @@ static void dialogue() {
         expected.push_back({slot + "ren? s's "});
         expected.push_back({labels[id - 1], id <= 4 ? HudColor::lime : HudColor::stock});
     }
-    expected.push_back({"press jump to continue."});
     step(""); // Non-shop NPCs use their native dialogue, even with a reward row.
     world.npc_dialogue.shop = true;
+    for (int anim : {2048, -4096}) {
+        subtitle_anim = anim;
+        frame(expected, 102); // Keep the fallback covered without offering Jump during the animation.
+    }
+    subtitle_anim = 4096;
+    expected.push_back({"press jump to continue."});
+    frame(expected, 112);
     atlas.texture = nullptr;
     step(""); // Leave the native subtitle uncovered when the stock HUD font is missing.
     atlas.texture = pixels;
@@ -314,10 +321,35 @@ static void dialogue() {
     world.npc_dialogue.rows.clear();
     frame({{"my shop is empty! you keep your 7 coins. 6 of 6 claimed. press jump to continue."}}, 70);
     world.npc_dialogue.shop = false;
+    world.npc_dialogue.reward = 6;
+    const std::string item = "an artificial flower has no right to wilt (instrumental version)";
+    const std::string owner = "space ranger from the gamma quadrant of sector four (buzzpc)";
+    world.npc_rewards[6] = {item, 8, false};
+    world.command_room->aliases[8] = owner;
     step("waiting");
     assert(positions.front().second == 72);
+    game.region = "russian";
+    frame({{"item: "}, {item, HudColor::lime}, {"for: " + owner + " waiting"}});
+    assert(positions.at(painted.find("(instrumental")) == std::make_pair(32, 82));
+    assert(positions.at(painted.find("(buzzpc)")) == std::make_pair(32, 102));
+    assert(positions.front().second == 72 && positions.back().second == 112);
+    world.npc_dialogue.class_only = true;
+    step("for: " + owner + " waiting");
+    subtitle_anim = -4096;
+    step("waiting");
+    subtitle_anim = 4096;
+    world.command_room.reset();
+    step("waiting");
+    world.npc_dialogue.class_only = false;
+    world.npc_rewards[6].label = "filler item";
+    frame({{"item: "}, {"filler item", HudColor::lime}, {"waiting"}});
     subtitle = 0;
     step("waiting");
+    subtitle = 1;
+    world.npc_rewards.erase(6);
+    step("waiting");
+    subtitle = 0;
+    game.region.clear();
     world.npc_dialogue = {};
 }
 
@@ -566,7 +598,7 @@ int check() {
     styled_wraps();
     menu_layout();
     subtitle_layout();
-    dialogue();
+    dialogue(game);
     hud_layout(game);
     std::cout << "All overlay behavior checks passed.\n";
     return 0;

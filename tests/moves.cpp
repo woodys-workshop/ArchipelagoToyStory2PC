@@ -14,9 +14,13 @@ static int save_prompt;
 static std::uint8_t save_data[movie_flags + 19];
 static unsigned delta = 1;
 static int file = 1, token_exit, pole;
+static char* unwritable;
+static std::vector<std::string> messages;
+static std::map<std::string_view, std::uintptr_t> movie_symbols;
 static bool bound = true, accessible = true;
 
 std::uintptr_t Game::address(std::string_view name) const {
+    if (!movie_symbols.empty()) return movie_symbols.at(name);
     static const std::map<std::string_view, void*> globals = {
         {"Toy2::Buzz::g_unk53C83C", &charge}, {"Toy2::Buzz::g_fireHoldTimer", &hold},
         {"Toy2::Buzz::g_fireChargeTimer", &firing}, {"Toy2::Buzz::g_greenGunCharge", &green},
@@ -34,14 +38,25 @@ std::uintptr_t Game::address(std::string_view name) const {
 }
 int Game::file() const { return ap::file; }
 bool write_code(std::uintptr_t site, const void* bytes, std::size_t size) {
+    if (site == reinterpret_cast<std::uintptr_t>(unwritable)) return false;
     std::memcpy(reinterpret_cast<void*>(site), bytes, size);
     return true;
 }
+void log(std::string_view message) { messages.emplace_back(message); }
 void prepare_coin_hud() {}
 void measure_overlay_hud() {}
 bool save_binding_ready() { return bound; }
-const std::uint8_t* original_game_code(std::uintptr_t, std::size_t) { std::abort(); }
-std::uintptr_t original_game_callee(std::uintptr_t, std::uint8_t*, std::size_t) { std::abort(); }
+static MoviePlayer checked_player{};
+static bool outer_redirected;
+constexpr std::uintptr_t transition_entry = 0x1000;
+MoviePlayer movie_player_in_transition(std::uintptr_t transition) {
+    assert(forced_movie_playing && transition == transition_entry);
+    return checked_player;
+}
+MoviePlayer original_movie_player(std::uintptr_t unlock) {
+    assert(forced_movie_playing && unlock == reinterpret_cast<std::uintptr_t>(native_movie));
+    return outer_redirected ? MoviePlayer{} : movie_player_in_transition(transition_entry);
+}
 bool level_accessible(const World&, int) { return accessible; }
 bool extras_skip_boss_clear(const Game&) { return false; }
 int jump_scare_mode(const World&) { std::abort(); }
@@ -262,19 +277,42 @@ static void test_freeze(Game& game) {
 
 static void test_gate_cleanup(Game& game) {
     World inactive;
-    for (Gate conflict : {DoubleJump, FreezeJump}) {
+    for (bool teardown : {false, true}) for (Gate conflict : {DoubleJump, FreezeJump}) {
         gate(DoubleJump, true);
         gate(FreezeJump, true);
         auto& foreign = gates[conflict];
         const auto& owned = gates[conflict == DoubleJump ? FreezeJump : DoubleJump];
-        *foreign.site = '\x90'; // Another writer changed this instruction during the native update.
-        try { moves_frame(game, inactive, true); assert(false); }
-        catch (const std::runtime_error&) {}
-        assert(*foreign.site == '\x90' && !owned.active);
-        assert(!std::memcmp(owned.site, owned.original.data(), owned.original.size()));
-        *foreign.site = foreign.changed[0];
-        moves_frame(game, inactive, true);
+        std::string live(foreign.original);
+        if (conflict == FreezeJump) live[3] = '\x10'; // Neither the native nor AP button mask.
+        std::memcpy(foreign.site, live.data(), live.size());
+        messages.clear();
+        if (teardown) stop_moves();
+        else {
+            try { moves_frame(game, inactive, true); assert(false); }
+            catch (const std::runtime_error&) {}
+        }
+        assert(!foreign.active && !owned.active && !std::memcmp(owned.site, owned.original.data(), owned.original.size()));
+        stop_moves();
+        if (live != foreign.original) {
+            try { gate(conflict, true); assert(false); }
+            catch (const std::runtime_error&) {}
+            assert(!foreign.active);
+        }
+        assert(messages.size() == (teardown ? 1u : 0u) && !std::memcmp(foreign.site, live.data(), live.size()));
+        std::memcpy(foreign.site, foreign.original.data(), live.size());
     }
+
+    gate(DoubleJump, true);
+    gate(FreezeJump, true);
+    auto& pending = gates[DoubleJump];
+    unwritable = pending.site;
+    try { stop_moves(); assert(false); }
+    catch (const std::runtime_error&) {}
+    assert(pending.active && !std::memcmp(pending.site, pending.changed.data(), pending.changed.size()));
+    assert(!gates[FreezeJump].active);
+    unwritable = nullptr;
+    stop_moves();
+    assert(!pending.active && !std::memcmp(pending.site, pending.original.data(), pending.original.size()));
 }
 
 static void test_falls(Game& game) {
@@ -354,15 +392,40 @@ static void test_map_receipts(Game& game) {
     assert(spent.at(names[Eject]) == 2 && spent.at(names[Movie]) == 0 && !next_trap_movie);
 }
 
+static void test_redirected_movie_hooks(Game& game) {
+    std::uint8_t run[0x700]{};
+    const auto base = reinterpret_cast<std::uintptr_t>(run);
+    constexpr unsigned unlock = 0x670;
+    movie_symbols = {{"Toy2::Run", base}, {"Toy2::UnlockAndPlayMovie", base + unlock},
+                     {"Toy2::g_levelIndex", 0x1000}, {"SaveManager::g_save0Data", 0x2000},
+                     {"Nu3D::FMV::PlayMovie", base}, {"InputManager::FindKeyReleased", base},
+                     {"InputManager::GetCurButtonsPressed", base}};
+    const std::uint8_t boss[] = {0xe8, 0, 0, 0, 0, 0x0f, 0xbf, 0x05, 0, 0x10, 0, 0,
+                                 0x33, 0xd2, 0x8a, 0x90, 0x58, 0x21, 0, 0};
+    std::memcpy(run + 0x533, boss, sizeof(boss));
+    for (unsigned offset : {0x576, 0x617}) {
+        run[offset] = 0xe8;
+        const std::int32_t distance = unlock - offset - 5;
+        std::memcpy(run + offset + 1, &distance, 4);
+    }
+    const std::uint8_t redirect[] = {0xe8, 0xff, 0xff, 0xff, 0x7f};
+    std::memcpy(run + unlock + 0x26, redirect, sizeof(redirect));
+    std::string reason;
+    assert(movie_calls(game, reason) && reason.empty());
+    assert(!std::memcmp(run + unlock + 0x26, redirect, sizeof(redirect)));
+    ++run[0x617 + 1]; // The outer map call is required.
+    assert(!movie_calls(game, reason) && reason == "Unrecognized native level movie calls");
+    movie_symbols.clear();
+}
+
 static void test_movie_playback(Game& game) {
     static std::vector<int> films, backgrounds;
-    static bool fix_skip, change_branch, expect_trap;
-    static int mpeg;
-    mpeg_disabled = &mpeg;
+    static bool fix_skip, change_branch, redirect_during_card, replace_player, expect_trap;
+    static int mpeg, preference, custom_calls;
     native_game = &game;
     native_movie_key = [] { return 1; };
     native_movie_buttons = []() -> int { return buttons; };
-    native_movie_by_id = [](int film) {
+    static auto by_id = [](int film) {
         assert(!mpeg && bool(movie_key()) != expect_trap);
         for (int pressed : {0x0008, 0x1000, 0x2000, 0x4000, 0x8000}) {
             buttons = pressed;
@@ -377,17 +440,26 @@ static void test_movie_playback(Game& game) {
         if (watched_movies()[id] && !force) return;
         watched_movies()[id] = 1;
         backgrounds.push_back(background);
+        if (outer_redirected) {
+            ++custom_calls;
+            assert(mpeg == preference);
+        }
         if (change_branch) fix_skip = true; // Fix finishes installing during the card.
-        if (!fix_skip && !mpeg) native_movie_by_id(id + 10);
+        if (redirect_during_card) outer_redirected = true; // This call already entered the native transition.
+        if (replace_player) {
+            checked_player = {};
+            if (!preference) films.push_back(id + 10); // The replacement takes over the upcoming by-ID call.
+        } else if (!fix_skip && !mpeg) by_id(id + 10);
     };
     native_clear_screen = [] {};
-    for (bool skip : {false, true}) for (bool fix : {false, true}) for (int disabled : {0, 1}) {
+    for (bool skip : {false, true}) for (bool fix : {false, true}) for (int disabled : {0, 1, 7}) {
         world = {};
         world.ready = true;
         world.options["skip_cutscenes"] = skip ? 1 : 0;
         for (auto name : names) world.local[journal][name] = 0;
         std::fill(std::begin(save_data), std::end(save_data), 0);
-        mpeg = disabled;
+        mpeg = preference = disabled;
+        checked_player = {transition_entry, &mpeg, by_id};
         fix_skip = fix;
         auto& spent = world.local.at(journal).at(names[Movie]);
         auto enter = [&](int card, int stage, bool trap) {
@@ -436,6 +508,31 @@ static void test_movie_playback(Game& game) {
         assert(!watched_movies()[12]);
         movie(12, 30, true, !disabled);
         assert(spent == 3 && !movie_trap_pending(world));
+
+        outer_redirected = true;
+        for (bool suppress : {false, true}) {
+            fix_skip = suppress;
+            enter(1, 1, true);
+            movie(1, 0, true, !suppress && !disabled);
+        }
+        outer_redirected = false;
+        custom_calls = 0;
+        redirect_during_card = true;
+        enter(3, 6, true);
+        movie(3, 30, true, !disabled);
+        assert(!custom_calls && spent == 6);
+        redirect_during_card = false;
+        fix_skip = false;
+        enter(3, 6, true);
+        movie(3, 30, true, !disabled);
+        assert(custom_calls == 1 && spent == 7);
+
+        outer_redirected = false;
+        replace_player = true;
+        enter(3, 6, true);
+        movie(3, 30, true, !disabled);
+        replace_player = false;
+        assert(spent == 8 && !movie_trap_pending(world));
     }
 }
 
@@ -452,6 +549,7 @@ static void test_game(Game& game) {
     test_gate_cleanup(game);
     test_falls(game);
     test_map_receipts(game);
+    test_redirected_movie_hooks(game);
     test_movie_playback(game);
     for (int i = 0; i < GateCount; ++i) {
         gate(static_cast<Gate>(i), false);

@@ -11,11 +11,13 @@
 
 #include "permessage_deflate.hpp"
 #include "transport_error.hpp"
+#include "websocket_endpoint.hpp"
 #include "websocket_frames.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <memory>
@@ -33,10 +35,17 @@
 namespace ap::net {
 using namespace std::chrono_literals;
 
-struct Endpoint {
-    std::string url; // ws:// or wss:// with an explicit port and path.
-    bool secure = false;
-};
+inline bool valid_userinfo(std::string_view text) {
+    if (text.empty()) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto ch = static_cast<unsigned char>(text[i]);
+        if (ch == '%') {
+            if (i + 2 >= text.size() || !std::isxdigit(text[i + 1]) || !std::isxdigit(text[i + 2])) return false;
+            i += 2;
+        } else if (!std::isalnum(ch) && std::string_view("-._~!$&'()*+,;=:").find(ch) == text.npos) return false;
+    }
+    return true;
+}
 
 inline Endpoint endpoint(std::string_view url) {
     if (url.empty() || url.size() > 2048 || url.find_first_of("#\\") != url.npos ||
@@ -54,13 +63,15 @@ inline Endpoint endpoint(std::string_view url) {
     }
     const auto end = url.find_first_of("/?");
     auto host = url.substr(0, end);
-    if (host.empty() || host.find('@') != host.npos) {
-        throw std::invalid_argument("Server must contain a hostname without credentials.");
+    // The companion can repeat the room credentials here. Login uses the INI's Slot and Password.
+    if (const auto at = host.rfind('@'); at != host.npos) {
+        if (!valid_userinfo(host.substr(0, at))) throw std::invalid_argument("Malformed credentials in server address.");
+        host.remove_prefix(at + 1);
     }
     // Like the stock AP client, every scheme uses port 38281 when omitted; bare hosts use WS.
     unsigned number = 38281;
     size_t port = host.find(':');
-    if (host.front() == '[') {
+    if (!host.empty() && host.front() == '[') {
         const auto bracket = host.find(']');
         if (bracket == host.npos || bracket <= 1) throw std::invalid_argument("Invalid IPv6 server address.");
         port = bracket + 1 == host.size() ? host.npos : bracket + 1;
@@ -133,11 +144,6 @@ struct ConnectionPermission {
 
     void check() const {
         if (!allowed) throw TransportError("Room connection canceled");
-    }
-
-    static curl_socket_t open_socket(void* data, curlsocktype, curl_sockaddr* address) {
-        if (!static_cast<const ConnectionPermission*>(data)->allowed) return CURL_SOCKET_BAD;
-        return ::socket(address->family, address->socktype, address->protocol);
     }
 
     static int prepare_socket(void* data, curl_socket_t fd, curlsocktype) {
@@ -231,8 +237,6 @@ public:
         option(CURLOPT_CONNECT_ONLY, 2L);
         option(CURLOPT_WS_OPTIONS, CURLWS_RAW_MODE);
         option(CURLOPT_HTTPHEADER, request.get());
-        option(CURLOPT_OPENSOCKETDATA, permission.get());
-        option(CURLOPT_OPENSOCKETFUNCTION, ConnectionPermission::open_socket);
         option(CURLOPT_SOCKOPTDATA, permission.get());
         option(CURLOPT_SOCKOPTFUNCTION, ConnectionPermission::prepare_socket);
         option(CURLOPT_CLOSESOCKETDATA, permission.get());

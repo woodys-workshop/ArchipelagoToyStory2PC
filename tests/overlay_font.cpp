@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <vector>
 
@@ -21,10 +22,24 @@ hud_font::TextureSlot* lookup(unsigned index) {
     return index == 75 ? &stock : &colored;
 }
 
-std::uint32_t glyph_pixel(int x, int y) {
-    if ((x + 3 * y) % 7 == 0) return 0;
-    const auto shade = static_cast<unsigned>((5 * x + 17 * y) % 256);
-    return 0xff000000u | (shade << 16) | 0x57a3;
+struct Sample { std::uint32_t pixel; BYTE shade; };
+
+Sample glyph_sample(int x, int y) {
+    // Decoded US House tex31 glyph colors. The game's green key is stored as zero.
+    constexpr std::uint32_t palette[] = {0, 0xff000800, 0xff001000, 0xff081000, 0xff101800,
+        0xff313100, 0xff494100, 0xff514900, 0xff716100, 0xff967900, 0xffae8e00, 0xffbe9e00,
+        0xffd7ae00, 0xffe7be00, 0xffffce00};
+    constexpr Sample mixed[] = {{0, 0}, {0xff000000, 0}, {0xff00fe00, 254}, {0xff001000, 16},
+        {0xff069781, 151}, {0xffffce00, 255}, {0xff0c2782, 130}};
+    const int i = x + 3 * y, glyph = atlas.width / 32;
+    const auto pixel = palette[i % std::size(palette)];
+    const auto shade = static_cast<BYTE>(pixel >> 16);
+    switch ((x / glyph + 3 * (y / glyph)) % 4) {
+    case 0: return {pixel, shade};
+    case 1: return {pixel ? 0xff000000u | shade : 0u, shade}; // Blue face with opaque black outlines.
+    case 2: return {0xff001000, 16}; // A solid dark green glyph uses this stock outline color as ink.
+    default: return mixed[i % std::size(mixed)];
+    }
 }
 
 int upload(HBITMAP bitmap, const char* name, int flags) {
@@ -36,18 +51,18 @@ int upload(HBITMAP bitmap, const char* name, int flags) {
     const auto* bits = static_cast<const RGBTRIPLE*>(dib.dsBm.bmBits);
     for (int y = 0; y < size; ++y) {
         for (int x = 0; x < size; ++x) {
-            const auto expected = glyph_pixel(x, y);
-            const auto shade = static_cast<BYTE>(expected >> 16);
+            const auto [pixel, shade] = glyph_sample(x, y);
             const auto& actual = bits[(size - 1 - y) * size + x];
             assert(actual.rgbtBlue == shade && actual.rgbtRed == shade);
-            assert(actual.rgbtGreen == (expected ? shade : 255));
+            assert(actual.rgbtGreen == (pixel ? shade : 255));
         }
     }
     ++uploads;
     if (fail_upload) return 0;
     assert(!colored.bitmap);
     std::copy_n(name, std::strlen(name) + 1, mask.name);
-    mask.texture = &mask;
+    mask.texture = software ? nullptr : &mask;
+    mask.pixels = software ? atlas.pixels : nullptr;
     colored.bitmap = &mask;
     return colored.index;
 }
@@ -101,6 +116,8 @@ int main() {
     };
     for (int side : {256, 512, 1024}) { // Reuse the address across all three sizes.
         atlas.width = atlas.height = side;
+        software = side == 256;
+        atlas.texture = software ? nullptr : &atlas;
         const int size = side / 4;
         const int before = uploads;
         for (int y = 0; y < side; ++y) std::fill_n(pixels.data() + y * side, side, y);
@@ -130,7 +147,7 @@ int main() {
 
         for (int y = 0; y < size; ++y) {
             auto* row = pixels.data() + (side - 1 - (size + y)) * side + side / 2;
-            for (int x = 0; x < size; ++x) row[x] = glyph_pixel(x, y);
+            for (int x = 0; x < size; ++x) row[x] = glyph_sample(x, y).pixel;
         }
         const auto font = ap::overlay_font(game);
         assert(font.texture == stock.index && font.atlas_side == side);

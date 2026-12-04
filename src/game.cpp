@@ -359,7 +359,7 @@ LRESULT CALLBACK window_call(int code, WPARAM w, LPARAM l) {
                 try {
                     if (install_title_display(*game, installation.reason) && change_calls(calls, true, installation.reason)) {
                         installed_game = game;
-                        if (!game->bad_ini && !game->at<std::int16_t>("Toy2::g_pastInitialBoot")) set_title_active(true);
+                        if (!game->bad_ini && !game->at<std::int16_t>("Toy2::g_pastInitialBoot")) set_title_connection(ConnectionMode::retry);
                     }
                 } catch (const std::exception& e) { installation.reason = e.what(); }
                 staging = nullptr;
@@ -458,6 +458,30 @@ std::uintptr_t original_game_callee(std::uintptr_t site, std::uint8_t* args, std
     return target;
 }
 
+MoviePlayer original_movie_player(std::uintptr_t unlock) {
+    try {
+        constexpr auto unlock_size = 0x2f;
+        if (std::memcmp(reinterpret_cast<const void*>(unlock), original_game_code(unlock, unlock_size), unlock_size)) return {};
+        return movie_player_in_transition(original_game_callee(unlock + 0x26));
+    } catch (const std::runtime_error&) { return {}; }
+}
+
+MoviePlayer movie_player_in_transition(std::uintptr_t transition) {
+    try {
+        constexpr auto transition_size = 0xa1;
+        const auto* original = original_game_code(transition, transition_size);
+        const auto* live = reinterpret_cast<const std::uint8_t*>(transition);
+        for (int i = 0; i < transition_size; ++i) {
+            if (live[i] == original[i]) continue;
+            if (i == 0x10 && live[i] == 0x72) continue; // ReduceLoads: skip the wait for a zero background.
+            if (i == 0x8a && live[i] == 0xeb) continue; // SkipCutscenes: jump past the by-ID player.
+            return {};
+        }
+        const auto player = original_game_callee(transition + 0x91);
+        return {transition, reinterpret_cast<int*>(operand(original + 0x84)), reinterpret_cast<int (*)(int)>(player)};
+    } catch (const std::runtime_error&) { return {}; }
+}
+
 bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintptr_t replacement, std::string& reason) {
     if (!inside_text(site, 5) || !inside_text(original, 8)) return refuse(reason, "Invalid native call registration");
     Call call{site, original, replacement};
@@ -474,9 +498,11 @@ bool set_game_hooks(GameHooks wanted, std::string& reason) {
     if (wanted == current || (wanted == GameHooks::profile_menu && current == GameHooks::gameplay)) return true;
     try {
         if (wanted == GameHooks::none) {
-            if (current == GameHooks::gameplay) moves_frame(*installed_game, inactive, true);
-            if (!change_calls(active_calls, false, reason)) return false;
-            active_calls.clear();
+            // The title can admit native Start/Load only after both calls and gates are released.
+            const bool removed = change_calls(active_calls, false, reason);
+            if (removed) active_calls.clear();
+            if (current == GameHooks::gameplay) stop_moves();
+            if (!removed) return false;
         } else {
             std::vector<Call> calls;
             staging = &calls;

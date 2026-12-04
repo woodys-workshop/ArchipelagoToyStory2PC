@@ -56,9 +56,9 @@ void put(const fs::path& path, std::string_view value) {
     expect(file.good(), "writing test input");
 }
 
-void open(const Config& config, World& w) {
+void open(const Config& config, World& w, std::size_t history_size = 0) {
     std::string reason = "previous error";
-    if (!initialize_profile(config, w, !w.checked_ids.empty(), reason)) throw std::runtime_error("open: " + reason);
+    if (!initialize_profile(config, w, history_size, reason)) throw std::runtime_error("open: " + reason);
     expect(reason.empty(), "open left an old error");
 }
 
@@ -70,7 +70,7 @@ void save(const Config& config, const World& w) {
 void refused(const Config& config, World w) {
     std::string reason;
     const auto before = commits;
-    expect(!initialize_profile(config, w, !w.checked_ids.empty(), reason) && !reason.empty() && before == commits, "expected profile refusal");
+    expect(!initialize_profile(config, w, w.receipts.size(), reason) && !reason.empty() && before == commits, "expected profile refusal");
     expect(!persist_profile(config, w, reason), "failed initialization left a writable profile");
 }
 
@@ -157,22 +157,24 @@ void profile_effects(const Config& config) {
     const Receipt trap{laser + 56, -1, 0, 4};
     login.items["Freeze Buzz Trap"] = trap.item;
     login.receipts.push_back(trap);
+    const auto history_size = login.receipts.size();
+    login.receipts.insert(login.receipts.end(), {gift, trap}); // Arrived between Connected and Retrieved.
     auto title = login;
-    open(config, title);
+    open(config, title, history_size);
     const auto journal = profile_directory(config, title) / "journal.json";
     const auto effects = Json::parse(contents(journal)).at("local").at("move_effects");
     expect(effects.size() == 15, "first login omitted effect counters");
-    for (const char* name : move_effects::names)
-        expect(effects.at(name) == title.count(name), "played slot left a historical effect unspent");
+    expect(title.count("1 Life") == 2 && effects.at("1 Life") == 1 && title.count("Freeze Buzz Trap") == 2 &&
+           effects.at("Freeze Buzz Trap") == 1, "fresh profile spent the wrong login receipts");
 
     std::string reason;
     expect(receive_items(title, title.receipts.size(), {gift}, reason) == ReceiptResult::ok, reason);
     save(config, title);
     login.receipts.push_back(gift); // Journaled on the title screen, still unspent.
     login.receipts.push_back(trap); // First seen in the room's history after reopening the game.
-    open(config, login);
+    open(config, login, login.receipts.size());
     expect(login.count("Soul of Woody") == 1, "omitted soul counted in addition to its starting receipt");
-    expect(login.count("1 Life") == 2 && login.count("Freeze Buzz Trap") == 2 && login.local.at("move_effects") == effects &&
+    expect(login.count("1 Life") == 3 && login.count("Freeze Buzz Trap") == 3 && login.local.at("move_effects") == effects &&
            !login.local.contains("move_lives"), "reopening the profile spent the title gift or the trap received while closed");
 
     auto empty = authenticated();
@@ -210,7 +212,7 @@ void exercise(Config config) {
     // Run the initial authentication on a short-lived writer so reopening reads a released, marked lock file.
     std::string initial_error;
     bool created = false;
-    std::thread first_writer([&] { created = initialize_profile(config, w, false, initial_error); });
+    std::thread first_writer([&] { created = initialize_profile(config, w, 0, initial_error); });
     first_writer.join();
     expect(created, initial_error);
     expect(w.count("Pizza Planet Token") == 0 && w.count("1 Life") == 1 && w.pending_ids.empty() && !w.finished,
@@ -229,7 +231,7 @@ void exercise(Config config) {
     std::thread other([&] {
         World second = authenticated();
         std::string reason;
-        blocked = !persist_profile(config, second, reason) && !initialize_profile(config, second, false, reason);
+        blocked = !persist_profile(config, second, reason) && !initialize_profile(config, second, 0, reason);
     });
     other.join();
     expect(blocked && contents(journal) == last, "overlapping writer accepted");
@@ -322,6 +324,14 @@ void exercise(Config config) {
     local = doc.at("local");
     local["pending_feed_mode"] = 1.0;
     invalid_field("local", local);
+    local = doc.at("local");
+    local["pending_feed_base"] = 0;
+    invalid_field("local", local);
+    local["pending_feed_mode"] = 1;
+    for (const Json& bad : {Json(-2), Json(4), Json(false), Json(0.0)}) {
+        local["pending_feed_base"] = bad;
+        invalid_field("local", local);
+    }
     doc["local"]["coins"]["3:104"] = 1;
     broken.push_back(doc.dump());
     auto latest = valid;
@@ -355,7 +365,7 @@ void exercise(Config config) {
     expect(!persist_profile(config, recovered, reason) && contents(journal) == "manually changed while running", "overwrote external changes");
     put(journal, last);
     Config moved = config;
-    moved.server = "wss://example.test:50000";
+    moved.endpoint = {"ws://example.test:50000/", false};
     auto same_room = valid;
     open(moved, same_room);
     expect(same_room.pending_ids == std::set<Id>{hidden} && same_room.finished, "a changed room address lost the profile");
@@ -388,7 +398,7 @@ int main() {
         Config config;
         config.directory = root / "scripts";
         fs::create_directory(config.directory);
-        config.server = "wss://example.test:38281";
+        config.endpoint = {"wss://example.test:38281/", true};
         config.player = "BuzzPC";
         config.password = "test-only-room-password";
         std::exception_ptr failure;

@@ -11,9 +11,11 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tools.apworld import open_apworld
 from tools.build_curl import SYSTEM_LIBS, build_curl, build_zlib
+from tools.symbol_names import TABLE, initializer
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -45,6 +47,64 @@ def package_player(archive, entries):
             package.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def run_win32_tests(work, compiler, linker, compiled, libraries):
+    def run(*command):
+        subprocess.run(command, cwd=work, check=True)
+
+    def compile_source(source, *flags):
+        obj = source.stem + "_test.obj"
+        run(*compiler, "/UNDEBUG", *flags, "/c", source, f"/Fo{obj}")
+        return obj
+
+    prefix = work / "wineprefix"
+    runner = [] if os.name == "nt" else ["wine"]
+    env = None
+    if runner:
+        env = os.environ.copy()
+        env["WINEPREFIX"] = str(prefix)
+        overrides = env.get("WINEDLLOVERRIDES", "")
+        env["WINEDLLOVERRIDES"] = (overrides + ";" if overrides else "") + "winemenubuilder.exe=d"
+
+    def execute(name, *args):
+        print(f"Win32: {name}", flush=True)
+        subprocess.run([*runner, work / f"{name}.exe", *args], cwd=work, env=env, check=True, timeout=60)
+
+    tests = ROOT / "tests"
+    fixture = tests / "fixtures/slot-data.json"
+    shutil.copyfile(fixture, work / fixture.name)
+    objects = {obj.stem: obj for obj in compiled}
+    programs = {
+        "config": [objects["config"]],
+        "state": [objects["state"]],
+        "overlay_font": [objects["overlay_font"]],
+        "video_panel": [objects["skip_videos"]],
+        "network": [obj for obj in compiled if obj.stem != "network"],
+    }
+    try:
+        for name, inputs in programs.items():
+            test = compile_source(tests / f"{name}.cpp")
+            run(*linker, "/subsystem:console", f"/out:{name}.exe", test, *inputs, *libraries)
+            args = [fixture.name] if name == "network" else []
+            execute(name, *args)
+
+        # startup.cpp supplies game.cpp and calls the installer explicitly from a same-size, unknown host EXE.
+        entry = compile_source(ROOT / "src/entry.cpp", "/DDllMain=unused_entry")
+        client = [obj for obj in compiled if obj.stem not in ("game", "entry")]
+        run(*linker, "/dll", "/out:startup.dll", "/implib:startup.lib", compile_source(tests / "startup.cpp"), entry, *client, *libraries)
+        host = work / "startup_host.cpp"
+        host.write_text('extern "C" __declspec(dllimport) int __cdecl startup_tests();\nint main() { return startup_tests(); }\n')
+        run(*linker, "/subsystem:console", "/out:startup.exe", compile_source(host), "startup.lib")
+        regions = initializer((ROOT / TABLE).read_text(encoding="utf-8"), "regions")
+        with (work / "startup.exe").open("ab") as exe:
+            host_size = exe.tell()
+            exe.truncate(min(size for _, _, size, _ in regions if size >= host_size))
+        execute("startup")
+    finally:
+        if env is not None and prefix.is_dir():
+            subprocess.run([env.get("WINESERVER", "wineserver"), "-k"], env=env)
+    print("All Win32 tests passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", nargs="?" if os.name == "nt" else None, type=Path, metavar="SDK_DIR",
@@ -53,6 +113,7 @@ def main():
                         help="local Toy Story 2 APWorld (default: toystory2.apworld in the repository root)")
     parser.add_argument("--curl-archive", type=Path, help="local pinned curl release ZIP for an offline build")
     parser.add_argument("--zlib-archive", type=Path, help="local pinned zlib release ZIP for an offline build")
+    parser.add_argument("--win32-tests", action="store_true", help="build and run the Win32 tests (requires Wine and a display on Linux)")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel compilations")
     args = parser.parse_args()
     if args.jobs < 1:
@@ -85,7 +146,8 @@ def main():
     flags = ["/nologo", "/std:c++17", "/EHsc", "/MT", "/O2", "/utf-8", "/DNDEBUG", "/DNOMINMAX=",
              "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0602", "/DCURL_STATICLIB",
              f"/I{ROOT / 'third_party'}", f"/I{generated}", f"/I{curl_include}", f"/I{zlib_include}"]
-    link_flags = ["/nologo", "/dll", "/machine:x86", "/incremental:no", "/opt:ref", "/opt:icf", f"/out:{output}"]
+    link_flags = ["/nologo", "/machine:x86", "/incremental:no", "/opt:ref", "/opt:icf"]
+    dll_flags = ["/dll", f"/out:{output}"]
     if sdk is None:
         compiler = ["cl", *flags]
         linker = ["link", *link_flags]
@@ -94,7 +156,8 @@ def main():
         compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/X", *flags]
         for include in ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um"):
             compiler += ["/imsvc", str(sdk / include)]
-        linker = ["lld-link", *link_flags, "/noimplib", "/timestamp:0"]
+        linker = ["lld-link", *link_flags, "/timestamp:0"]
+        dll_flags.append("/noimplib")
         for library in ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86"):
             linker.append(f"/libpath:{sdk / library}")
         rc = ["llvm-rc", "/I", sdk / "sdk/include/um", "/I", sdk / "sdk/include/shared"]
@@ -111,8 +174,11 @@ def main():
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         compiled = list(pool.map(compile_source, sorted((ROOT / "src").glob("*.cpp"))))
-    subprocess.run([*linker, *compiled, resource, curl_library, zlib_library, *SYSTEM_LIBS,
-                    "kernel32.lib", "user32.lib", "gdi32.lib", "shell32.lib"], cwd=ROOT, check=True)
+    libraries = [curl_library, zlib_library, *SYSTEM_LIBS, "kernel32.lib", "user32.lib", "gdi32.lib", "shell32.lib"]
+    if args.win32_tests:
+        with TemporaryDirectory(prefix="ts2-ap-win32-") as directory:
+            run_win32_tests(Path(directory), compiler, linker, compiled, libraries)
+    subprocess.run([*linker, *dll_flags, *compiled, resource, *libraries], cwd=ROOT, check=True)
     config = shutil.copyfile(ROOT / "scripts/ToyStory2AP.ini", scripts / "ToyStory2AP.ini")
     archive = BUILD / "ToyStory2AP.zip"
     package_player(archive, [("scripts/ToyStory2AP.asi", output), ("scripts/ToyStory2AP.ini", config)])

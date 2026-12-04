@@ -129,7 +129,7 @@ void fatal_menu_callbacks(ap::Game& game) {
     game.at<int[16]>("Toy2::g_levelFileConversion")[0] = 1;
     // Missing slot options make each callback fail after it has admitted the profile.
     auto trial = [&](auto callback) {
-        set_connection_allowed(true);
+        set_connection_mode(ConnectionMode::retry);
         world.ready = world.online = true;
         world.pending_ids = {42};
         world.outgoing.push_back({{"cmd", "Say"}});
