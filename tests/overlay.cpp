@@ -11,6 +11,9 @@ static bool bound = true;
 bool save_binding_ready() { return bound; }
 int World::option(std::string_view key) const { return options.value(std::string(key), 0); }
 static int file = 1, texture = 75, flushes = 0;
+static int software = 0;
+static hud_font::BitmapNode atlas{};
+static hud_font::TextureSlot slot{{}, 75, &atlas};
 static int subtitle = 0;
 static std::int16_t paused = 0;
 static bool gameplay = true;
@@ -26,9 +29,13 @@ static int texture_id(int wanted) {
     assert(wanted == 31);
     return texture;
 }
+static hud_font::TextureSlot* texture_slot(unsigned id) {
+    assert(id == 75);
+    return &slot;
+}
 static void sprite(float x, float y, float width, float height, const UV* first, const UV* last, int id,
                    std::uint32_t color, int flags) {
-    const bool offer = subtitle && gameplay && world.npc_dialogue.file;
+    const bool offer = subtitle && gameplay && world.npc_dialogue.shop && world.npc_dialogue.file == file;
     const int top = offer ? 30 : paused ? 170 : (subtitle && gameplay ? 72 : 52);
     const int row = static_cast<int>(y * 256);
     if (!id && x == 0) {
@@ -59,6 +66,8 @@ std::uintptr_t Game::address(std::string_view key) const {
     if (key == "Renderer::Sprite::DrawQueuedSprite") return reinterpret_cast<std::uintptr_t>(&flush);
     if (key == "Renderer::Sprite::Queue2DSprite") return reinterpret_cast<std::uintptr_t>(&sprite);
     if (key == "NGNLoader::GetTextureDataIndex") return reinterpret_cast<std::uintptr_t>(&texture_id);
+    if (key == "NGNLoader::GetTextureDataByIndex") return reinterpret_cast<std::uintptr_t>(&texture_slot);
+    if (key == "Renderer::g_isSoftwareRendering") return reinterpret_cast<std::uintptr_t>(&software);
     if (key == "Toy2::Dialogue::g_unk50A518") return reinterpret_cast<std::uintptr_t>(&subtitle);
     if (key == "Toy2::g_isPaused") return reinterpret_cast<std::uintptr_t>(&paused);
     return 0;
@@ -139,16 +148,22 @@ static void dialogue() {
     notices = items = {};
     subtitle = 1;
     world.npc_dialogue.file = 1;
-    world.npc_dialogue.prompt = "Hamm's shop.";
+    world.npc_dialogue.coins = 7;
     world.command_room = std::make_shared<CommandRoom>();
     world.command_room->aliases[8] = "Ren\xc3\xa9^%s";
     for (Id id = 1; id <= 6; ++id) {
         world.npc_dialogue.rows.emplace_back(id, "12 coins: ");
+        world.npc_dialogue.scouts.push_back(id);
         world.npc_rewards[id] = {"progressive item", 8, id == 6};
     }
+    step(""); // Non-shop NPCs use their native dialogue, even with a reward row.
+    world.npc_dialogue.shop = true;
+    atlas.texture = nullptr;
+    step(""); // Leave the native subtitle uncovered when the stock HUD font is missing.
+    atlas.texture = &atlas;
     for (int i = 0; i < 2; ++i) {
         Page page;
-        assert(visible_message(page) && page.dialogue && page.entries.size() == 8);
+        assert(visible_message(page) && page.shop && page.entries.size() == 8);
         for (size_t n = 1; n < 7; ++n) {
             assert(page.entries[n].lines[0] == "12 coins: ren? s's progressive item");
             assert(page.entries[n].color == (n == 6 ? 0xff00ff00 : 0)); // The item list's square for progression.
@@ -158,7 +173,7 @@ static void dialogue() {
     for (int i = 0; i < 6; ++i) rows += "12coins:ren?s'sprogressiveitem";
     for (int pausing : {0, 1}) {
         paused = pausing; // The frame that enters pause still has the native box under the page.
-        step("hamm'sshop." + rows + "pressjumptocontinue.", {0xff00ff00}, 112); // Eight rows from y=30 and 2 units below them.
+        step("hamm'sshop.youkeepyour7coins.0of6claimed." + rows + "pressjumptocontinue.", {0xff00ff00}, 112);
         assert(positions.front() == std::make_pair(16, 30) && positions.back().second == 100);
     }
     paused = 0;
@@ -176,9 +191,13 @@ static void dialogue() {
     paused = 0;
     gameplay = true;
     world.npc_dialogue.rows.clear();
-    step("hamm'sshop.pressjumptocontinue.", {}, 70); // A short page still covers the native box, which ends by y=68.
+    step("myshopisempty!youkeepyour7coins.6of6claimed.pressjumptocontinue.", {}, 70);
+    world.npc_dialogue.shop = false;
+    step("waiting");
+    assert(positions.front().second == 72);
     subtitle = 0;
     step("waiting");
+    world.npc_dialogue = {};
 }
 
 static void feed_cycle() {
@@ -237,6 +256,7 @@ int check() {
     Game game;
     std::string why;
     assert(install_overlay(game, why));
+    atlas.texture = &atlas;
     const char* feed[] = {"", "sent", "got!", "sentgot!"};
     const std::size_t count[] = {0, 1, 1, 2};
     for (int mode = 0; mode <= 3; ++mode) {

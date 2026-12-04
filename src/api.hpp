@@ -56,7 +56,11 @@ struct CommandRoom;
 struct NpcReward { std::string label; int player; bool progressive; };
 struct NpcDialogue {
     int file = 0, hint_mode = 0;
-    std::string prompt;
+    bool shop = false;
+    int coins = 0;
+    Id reward = 0;
+    bool class_only = false;
+    std::string prompt, subtitle;
     std::vector<std::pair<Id, std::string>> rows;
     std::vector<Id> scouts;
 };

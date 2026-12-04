@@ -3,6 +3,7 @@
 #include "commands.hpp"
 #include "hints.hpp"
 #include "hooks.hpp"
+#include "overlay_font.hpp"
 #include "save_binding.hpp"
 
 #include <algorithm>
@@ -40,7 +41,6 @@ std::deque<Notice> items, notices; // Protected by world_mutex. notices holds at
 std::uint64_t feed_revision = 0;
 const Game* native_game;
 void (__cdecl *flush_sprites)();
-int (__cdecl *texture_index)(int);
 struct UV { float u, v; };
 void (__cdecl *queue_sprite)(float, float, float, float, const UV*, const UV*, int, std::uint32_t, int);
 
@@ -77,16 +77,20 @@ Message wrap(std::string_view input) {
 }
 
 struct Page {
-    std::vector<Notice> entries; // A notice and items, or a dialogue prompt, its reward rows and the Jump line.
-    bool dialogue = false;
+    std::vector<Notice> entries; // A notice and items, or Hamm's shop and its Jump line.
+    bool shop = false;
     int message_y = 52;
 };
 
-void show_dialogue(Page& page, const World& state) {
+void show_shop(Page& page, const World& state) {
     const auto& talk = state.npc_dialogue;
-    page.dialogue = true;
+    page.shop = true;
     page.message_y = 30;
-    page.entries.push_back({wrap(talk.prompt)});
+    std::string greeting = talk.rows.empty() ? "My shop is empty!" : "Hamm's shop.";
+    const auto claimed = talk.scouts.size() - talk.rows.size();
+    greeting += " You keep your " + std::to_string(talk.coins) + " coins. " + std::to_string(claimed) +
+                " of " + std::to_string(talk.scouts.size()) + " claimed.";
+    page.entries.push_back({wrap(greeting)});
     for (const auto& [id, prefix] : talk.rows) {
         std::string line = prefix;
         std::uint32_t color = 0;
@@ -109,15 +113,15 @@ void show_dialogue(Page& page, const World& state) {
 bool visible_message(Page& page) {
     if (!save_binding_ready()) return false;
     std::lock_guard lock(world_mutex); // A frame without the offer page would show the native box.
-    if (!world.ready || (!world.npc_dialogue.file && notices.empty() && items.empty())) return false;
+    if (!world.ready || (!world.npc_dialogue.shop && notices.empty() && items.empty())) return false;
     const int file = native_game->file();
     if (file < 1 || file > 15) return false;
     const bool subtitle_open = native_game->at<int>("Toy2::Dialogue::g_unk50A518") != 0;
     // MainLoop queues the box before accepting Pause. PauseLoop keeps the dialogue open without drawing it.
     const bool subtitle_visible = subtitle_open && in_gameplay_frame();
     const bool paused = native_game->at<std::int16_t>("Toy2::g_isPaused") != 0;
-    if (world.npc_dialogue.file == file && subtitle_visible) {
-        show_dialogue(page, world);
+    if (world.npc_dialogue.shop && world.npc_dialogue.file == file && subtitle_visible) {
+        show_shop(page, world);
         return true;
     }
     if (subtitle_visible && paused) return false;
@@ -153,7 +157,7 @@ void draw_line(const std::string& line, int x, int y, int texture) {
 }
 
 void __cdecl draw_and_flush() {
-    const int texture = texture_index(31);
+    const int texture = overlay_font(*native_game);
     std::vector<std::string> menu;
     if (texture && native_game->at<std::int16_t>("Toy2::g_isPaused") && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
@@ -168,7 +172,7 @@ void __cdecl draw_and_flush() {
         if (texture) {
             int y = page.message_y;
             // The game's sprite list draws in reverse insertion order. Put the offer above its native subtitle box.
-            if (page.dialogue) flush_sprites();
+            if (page.shop) flush_sprites();
             for (const auto& entry : page.entries) {
                 if (entry.color) {
                     // The Latin glyphs are gold. An untextured sprite preserves the item's actual hue.
@@ -181,7 +185,7 @@ void __cdecl draw_and_flush() {
                     y += 10;
                 }
             }
-            if (page.dialogue) black = std::max(y + 2, 70); // The native box ends at y=68 on nine discs.
+            if (page.shop) black = std::max(y + 2, 70); // The native box ends at y=68 on nine discs.
         }
     }
     int y = page_open ? 100 - 5 * static_cast<int>(menu.size()) : 157;
@@ -230,7 +234,6 @@ bool install_overlay(const Game& game, std::string& reason) {
     native_game = &game;
     flush_sprites = reinterpret_cast<decltype(flush_sprites)>(game.address("Renderer::Sprite::DrawQueuedSprite"));
     queue_sprite = reinterpret_cast<decltype(queue_sprite)>(game.address("Renderer::Sprite::Queue2DSprite"));
-    texture_index = reinterpret_cast<decltype(texture_index)>(game.address("NGNLoader::GetTextureDataIndex"));
     return register_game_call(render + 0x985, flush_sprites, draw_and_flush, reason);
 }
 }

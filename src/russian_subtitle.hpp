@@ -20,4 +20,8 @@ inline std::string russian_subtitle(std::u16string_view text) {
     return result;
 }
 
+inline std::string localized(bool russian, const char* english, std::u16string_view translation) {
+    return russian ? russian_subtitle(translation) : english;
+}
+
 } // namespace ap

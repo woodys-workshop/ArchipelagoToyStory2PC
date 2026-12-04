@@ -204,18 +204,20 @@ void hamm(int actor, int record, const char* text, int angle, int camera, int re
     ground_events(pc->at<PickupTable>("Toy2::Collectables::g_pickupTable"));
     const int money = current_balance();
     auto& given = pc->at<int>("Toy2::Gadget::g_unk830D1C");
+    const bool russian = pc->region == "russian";
     std::string message;
-    // A shop or an open fifty-coin offer keeps the native text: missions.cpp blanks that subtitle and draws its own page.
+    reward = -1;
     if (tick.hamm_mode == 2) {
         tick.shop_opened = true;
-        reward = -1;
-    } else if (!tick.hamm_mode || tick.hamm_checked) {
-        if (pc->region == "russian")
-            message = russian_subtitle(tick.hamm_checked ? u"базз, ты уже получил мою награду!" : u"привет, базз!");
-        else message = tick.hamm_checked ? "you already have my reward, buzz!" : "hello, buzz!";
-        reward = -1;
+    } else if (tick.hamm_checked) {
+        message = localized(russian, "you already have my reward, buzz!", u"базз, ты уже получил мою награду!");
+    } else if (!tick.hamm_mode) {
+        message = localized(russian, "hello, buzz!", u"привет, базз!");
+    } else if (money >= 50) {
+        reward = 0;
+        message = localized(russian, "well done, buzz! pick up your ^ap reward^.", u"молодец, базз! забери ^награду ап^.");
     } else {
-        reward = money >= 50 ? 0 : -1;
+        message = localized(russian, "bring me ^fifty coins^ for an ^ap reward^.", u"принеси ^пятьдесят монет^ за ^награду ап^.");
     }
     given = tick.hamm_mode != 1 || tick.hamm_checked || reward == 0;
     native_dialogue(actor, record, message.empty() ? text : message.c_str(), angle, camera, reward);

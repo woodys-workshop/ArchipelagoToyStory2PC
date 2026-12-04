@@ -1,18 +1,67 @@
-#include "../src/api.hpp"
+#include "../src/coins.cpp"
+#include "../src/commands.hpp"
 #include "../src/missions.hpp"
+#include "../src/overlay_font.hpp"
+#include "../src/russian_subtitle.hpp"
 #include "../src/state.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdlib>
 
 namespace ap {
 namespace {
 
-int current_file, dialog, subtitles, part;
+int current_file, dialog, subtitles, anim, part;
+int given;
+PickupTable pickups{};
 int script[23];
 std::int16_t buzz[80];
 std::uintptr_t cursor;
-int wrap(const char* text) { assert(std::string_view(text) == " "); return 0; }
+char wrapped[540];
+std::array<std::int16_t, 72> cells;
+int column, row, scroll, font, mode, wraps;
+std::uintptr_t reader;
+std::string last_text;
+bool font_available = true;
+int software;
+
+int texture_index(int tile) { assert(tile == 31); return 75; }
+hud_font::TextureSlot* texture_slot(unsigned index) {
+    assert(index == 75);
+    static hud_font::BitmapNode atlas{};
+    static hud_font::TextureSlot slot{{}, 75, &atlas};
+    atlas.texture = font_available ? &atlas : nullptr;
+    return &slot;
+}
+
+int wrap(const char* text) {
+    last_text = text;
+    ++wraps;
+    assert(!last_text.empty() && last_text.size() <= 250 && last_text.back() != '^');
+    assert(std::count(last_text.begin(), last_text.end(), '^') % 2 == 0);
+    std::string out;
+    std::size_t start = 0;
+    while (start < last_text.size()) {
+        auto end = start;
+        for (int width = 0; end < last_text.size() && width < 36; ++end) width += text[end] != '^';
+        if (end == last_text.size()) {
+            out.append(text + start, end - start);
+            break;
+        }
+        if (text[end] != ' ') end = last_text.rfind(' ', end - 1);
+        assert(end != std::string::npos && end > start); // The native wrapper must find a space in this row.
+        out.append(text + start, end - start);
+        const auto visible = std::count_if(text + start, text + end, [](char c) { return c != '^'; });
+        out.append(36 - visible, ' ');
+        start = end + 1;
+    }
+    assert(out.size() < sizeof(wrapped));
+    std::fill(std::begin(wrapped), std::end(wrapped), ' ');
+    std::copy_n(out.c_str(), out.size() + 1, wrapped);
+    return 0;
+}
 
 constexpr char house[] = "Andy's House";
 constexpr char yard[] = "Construction Yard";
@@ -40,6 +89,77 @@ World seed() {
     w.options["mission_required"] = {{"race", 1}, {"hamm", 1}};
     w.options["hamm_shop_prices"] = {{house, {12, 21, 34}}};
     return w;
+}
+
+void begin(int actor, int cinematic = 1) {
+    script[6] = actor;
+    dialog = cinematic;
+    subtitles = 1;
+    anim = column = row = font = mode = 0;
+    scroll = -72;
+    reader = reinterpret_cast<std::uintptr_t>(wrapped);
+    cells.fill(0x20);
+}
+
+void talk(Game& game, World& w, int actor, int cinematic = 1) {
+    dialog = subtitles = 0;
+    missions_frame(game, w, false);
+    begin(actor, cinematic);
+    missions_frame(game, w, true);
+}
+
+void contact_hamm(Game& game, World& w, int coins, int native_reward) {
+    dialog = subtitles = 0;
+    missions_frame(game, w, false);
+    pc = &game;
+    bind_level(coin_map::levels[0]);
+    tick = {};
+    tick.active = true;
+    tick.bundle_size = 1;
+    tick.money = coins;
+    tick.hamm_mode = w.option("hamm_checks");
+    tick.hamm_checked = w.checked(level.hamm_token);
+    native_dialogue = [](int actor, int record, const char* text, int angle, int camera, int reward) {
+        assert(actor == 30 && record == 29 && angle == 3600 && camera == 1760 && (reward == -1 || reward == 0));
+        begin(actor, reward < 0 ? 1 : 10);
+        wrap(text);
+    };
+    hamm(30, 29, "pizza planet ^token^.", 3600, 1760, native_reward);
+}
+
+void frame(Game& game, World& w) {
+    missions_frame(game, w, false);
+    missions_frame(game, w, true);
+}
+
+void type_glyphs(int count) {
+    auto* text = reinterpret_cast<const unsigned char*>(reader);
+    while (count-- && !mode) {
+        assert(*text && column < 36);
+        if (!column) {
+            std::fill_n(cells.begin() + row, 36, 0x20);
+            scroll = (scroll + 36) % 72;
+        }
+        while (*text == '^') {
+            font ^= 0x100;
+            ++text;
+        }
+        cells[row + column++] = font + *text++;
+        if (!*text) mode = 2;
+        else if (column == 36) {
+            column = 0;
+            row = 36 - row;
+            if (!row) mode = 1;
+        }
+    }
+    reader = reinterpret_cast<std::uintptr_t>(text);
+}
+
+void jump() {
+    assert(anim == 4096);
+    if (mode == 2) anim = -4096;
+    else if (mode == 1) mode = 0;
+    else type_glyphs(72);
 }
 
 void checks_and_goal(Game& game) {
@@ -140,82 +260,362 @@ void offers(Game& game) {
         assert(w.outgoing[0]["create_as_hint"] == hint && w.outgoing[0]["locations"] == ids);
         w.outgoing.clear();
     };
-    auto talk = [&](int actor, int cinematic = 1) {
-        dialog = subtitles = 0;
-        missions_frame(game, w, false);
-        script[6] = actor;
-        dialog = cinematic;
-        subtitles = 1;
-        missions_frame(game, w, true);
-    };
     cursor = reinterpret_cast<std::uintptr_t>(script + 2);
     assert(!reveal_npc_item(w, toy) && !reveal_npc_item(w, upper) && reveal_npc_item(w, ear));
     assert(!reveal_npc_item(w, "Andy's House - Star Command Mission - Missing Toys Token"));
     w.outgoing.assign(128, Json{{"cmd", "Say"}});
-    talk(1);
+    talk(game, w, 1);
     assert(w.npc_scouts.empty());
+    assert(!w.npc_dialogue.shop && last_text.find("^five^ ^sheep^.") != last_text.npos);
+    assert(last_text.find("^mission star^.") != last_text.npos && last_text.find("waiting for the room") != last_text.npos);
     w.outgoing.clear();
     missions_frame(game, w, false);
     missions_frame(game, w, true);
     expect({30}, 0);
-    assert(w.npc_dialogue.prompt.find("Mission Star") != std::string::npos && w.npc_dialogue.rows.front().first == 30);
-    talk(1);
-    assert(w.outgoing.empty() && w.npc_dialogue.rows.front().first == 30);
+    assert(w.npc_dialogue.reward == 30);
+    talk(game, w, 1);
+    assert(w.outgoing.empty() && w.npc_dialogue.reward == 30);
     w.options["potato_head_reward_hint"] = 0;
     part = 1;
     assert(!reveal_npc_item(w, ear));
-    talk(31);
+    talk(game, w, 31);
     expect({40}, 0);
+    assert(last_text.find("bring back my ^ear^.") != last_text.npos);
     w = seed();
     w.tracker_tab = house;
     w.options.update(Json{{"potato_head_reward_hint", 1}, {"hamm_checks", 2},
                           {"hamm_shop_items", 3}, {"hamm_shop_hints", 0}});
     w.options["missing_toy_reward_hint"] = 1;
     w.checked_ids.insert(30);
-    talk(1, 11); // A hand-in names the reward without publishing a hint.
+    w.npc_rewards[30] = {"1 Life", 9, false};
+    talk(game, w, 1, 11); // A hand-in names the reward without publishing a hint.
     expect({30}, 0);
-    talk(1);
+    assert(last_text.find("pick up your reward.") != last_text.npos && last_text.find("player 9 is ^1 life^.") != last_text.npos);
+    talk(game, w, 1);
     expect({300}, 2);
-    assert(w.npc_dialogue.rows.empty());
+    assert(!w.npc_dialogue.reward);
+    assert(last_text == "thanks, buzz! you already returned my ^five^ ^sheep^.");
     missions_frame(game, w, true);
     assert(w.outgoing.empty());
     part = 0;
-    talk(31);
-    assert(w.outgoing.empty() && w.npc_dialogue.rows.empty());
+    talk(game, w, 31);
+    assert(w.outgoing.empty() && !w.npc_dialogue.reward);
+    assert(last_text == "thanks, buzz! you already returned my ^ear^.");
     part = 1;
-    talk(31);
+    talk(game, w, 31);
     expect({40, 400}, 2);
     cursor = 0; // Another script may show subtitles while the last speaker index is still in RAM.
-    talk(30);
+    int before = wraps;
+    talk(game, w, 30);
     assert(w.outgoing.empty());
+    assert(wraps == before && !w.npc_dialogue.file);
     cursor = reinterpret_cast<std::uintptr_t>(script);
-    w.pending_ids.insert(50);
-    talk(30);
+    contact_hamm(game, w, 25, 0);
+    assert(tick.shop_opened && dialog == 1 && given);
+    w.check(lower); // coins_frame pays affordable slots before missions_frame opens the shop.
+    buzz[0x9e / 2] = 25;
+    missions_frame(game, w, true);
     expect({50, 52}, 0);
     assert(w.npc_dialogue.rows.size() == 1 && w.npc_dialogue.rows.front().first == 52);
+    assert(w.npc_dialogue.shop && w.npc_dialogue.coins == 25 && w.npc_dialogue.prompt.empty() && last_text == " ");
     w = seed();
     w.tracker_tab = house;
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 1}});
-    talk(30);
+    font_available = false;
+    talk(game, w, 30);
     expect({50, 52}, 2);
-    assert(w.pending_ids.empty());
+    assert(last_text == "hamm's shop. you keep your coins." && w.npc_dialogue.shop && w.pending_ids.empty());
+    game.region = "russian";
+    talk(game, w, 30);
+    assert(last_text == russian_subtitle(u"лавка хэмма. монеты остаются у тебя."));
+    font_available = true;
+    before = wraps;
+    frame(game, w);
+    assert(w.npc_dialogue.shop && w.npc_dialogue.rows.size() == 2 && wraps == before && w.outgoing.empty());
+    game.region.clear();
+    current_file = 2;
+    w.tracker_tab = level_name(current_file);
+    talk(game, w, 6);
+    assert(last_text == "bring back my ^five^ ^troops^. look for their ^flares^.");
+}
+
+void late_reward(Game& game) {
+    auto w = seed();
+    w.tracker_tab = house;
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
+    dialog = subtitles = 0;
+    part = -1;
+    missions_frame(game, w, false);
+    part = 0; // The game takes the part during the native update.
+    begin(31);
+    missions_frame(game, w, true);
+    assert(last_text.find("thanks for finding my ^ear^!") != last_text.npos);
+    assert(w.outgoing.size() == 1 && w.outgoing[0]["locations"] == Json::array({40}) && w.outgoing[0]["create_as_hint"] == 0);
+    const auto scout = w.outgoing.front();
+    anim = 4096;
+    type_glyphs(23); // The first highlighted letter in "^ear^".
+    const auto first_cells = cells;
+    const auto first_reader = reader;
+    w.online = false;
+    w.npc_scouts.clear();
+    w.tracker_tab.clear();
+    w.outgoing.clear();
+    missions_frame(game, w, false);
+    assert(last_text.find("room offline.") != last_text.npos && cells == first_cells && reader == first_reader);
+    assert(font == 0x100 && column == 23 && !row && scroll == -36 && !mode);
+    missions_frame(game, w, true);
+    assert(w.outgoing.empty());
+    w.online = true;
+    w.command_room = std::make_shared<CommandRoom>();
+    w.command_room->aliases[8] = u8"R^enÉ";
+    frame(game, w);
+    assert(w.outgoing.size() == 2 && w.outgoing[0]["cmd"] == "Set" && w.outgoing[1] == scout);
+    assert(last_text.find("waiting for the room...") != last_text.npos && cells == first_cells && reader == first_reader);
+    w.outgoing.clear();
+    jump();
+    jump();
+    jump();
+    assert(mode == 2);
+
+    const int before = wraps;
+    w.npc_rewards[40] = {"useful item", 8, false};
+    missions_frame(game, w, false); // The reward arrives before the final Jump on the waiting message.
+    assert(last_text.find("the reward for r?en? is ^useful item^.") != last_text.npos);
+    assert(last_text.find("^mission star^.") != last_text.npos);
+    assert(reader == reinterpret_cast<std::uintptr_t>(wrapped) && row == 0 && column == 0 && scroll == -72 && !font && !mode);
+    assert(std::all_of(cells.begin(), cells.end(), [](auto c) { return c == 0x20; }));
+    jump();
+    assert(mode == 1 && anim == 4096);
+    missions_frame(game, w, true);
+    frame(game, w);
+    assert(wraps == before + 1 && w.outgoing.empty());
+    const auto full_page = cells;
+    const auto next_page = reader;
+    w.npc_rewards[40].label = "progressive item";
+    missions_frame(game, w, false);
+    assert(mode == 1 && !row && !column && !font && !scroll && cells == full_page && reader == next_page);
+    jump();
+    jump();
+    assert(mode == 2 && anim == 4096);
+    missions_frame(game, w, true);
+    assert(wraps == before + 2 && w.outgoing.empty());
+    assert(w.pending_ids.empty() && w.checked_ids.empty());
+}
+
+void closing_dialogue(Game& game) {
+    auto w = seed();
+    w.tracker_tab = house;
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
+    w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}});
+    part = 1;
+    talk(game, w, 30);
+    w.outgoing.clear();
+    anim = -2048;
+    frame(game, w);
+    assert(w.npc_dialogue.shop && w.outgoing.empty());
+    anim = -256;
+    part = -1;
+    missions_frame(game, w, false);
+    assert(w.npc_dialogue.shop);
+    begin(31); // The shop closes and Potato Head takes the part in this update.
+    part = 0;
+    missions_frame(game, w, true);
+    assert(!w.npc_dialogue.shop && w.npc_dialogue.reward == 40 && last_text.find("thanks for finding my ^ear^!") == 0);
+    assert(w.outgoing.size() == 1 && w.outgoing[0]["locations"] == Json::array({40}));
+    w.outgoing.clear();
+
+    anim = 4096;
+    missions_frame(game, w, false);
+    anim = -4096; // Fire dismisses the box, even while typing.
+    w.npc_rewards[40] = {"useful item", 8, false};
+    const int before = wraps;
+    missions_frame(game, w, true);
+    frame(game, w);
+    missions_frame(game, w, false);
+    assert(wraps == before);
+    begin(9);
+    wrap("another speaker.");
+    missions_frame(game, w, true);
+    frame(game, w);
+    assert(!w.npc_dialogue.file && wraps == before + 1 && std::string_view(wrapped) == "another speaker.");
+    assert(w.outgoing.empty());
+
+    part = -1;
+    talk(game, w, 31);
+    part = 0;
+    anim = -256;
+    missions_frame(game, w, false);
+    begin(31); // A second accepted talk with the same actor has its own return state.
+    missions_frame(game, w, true);
+    assert(!w.npc_dialogue.reward && last_text == "thanks, buzz! you already returned my ^ear^.");
+    assert(w.outgoing.empty());
+
+    talk(game, w, 30);
+    anim = -256;
+    missions_frame(game, w, false);
+    dialog = subtitles = 0;
+    missions_frame(game, w, true);
+    assert(!w.npc_dialogue.file && !w.npc_dialogue.shop && w.outgoing.empty());
+}
+
+void wrapped_endings(Game& game) {
+    auto w = seed();
+    w.tracker_tab = house;
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
+    auto start = [&](const std::string& prompt) {
+        talk(game, w, 1);
+        w.npc_dialogue.prompt = prompt;
+        wrap(prompt.c_str()); // Start the native pager with only the prompt, before the reward text is appended.
+    };
+    const std::string line = std::string(17, 'a') + ' ' + std::string(18, 'b');
+    for (const auto& prompt : {std::string("ready."), line, line + " " + line}) {
+        start(prompt);
+        anim = 4096;
+        jump();
+        assert(mode == 2);
+        const auto end = reader;
+        const auto displayed = cells;
+        missions_frame(game, w, false);
+        assert(reader == end && cells == displayed && mode == (prompt.size() > 36 ? 1 : 0));
+        if (mode == 1) jump();
+        jump();
+        assert(mode == 2 && anim == 4096 && reader > end);
+        missions_frame(game, w, true);
+    }
+
+    start(std::string(29, 'a') + " tail");
+    type_glyphs(32);
+    w.npc_dialogue.prompt += "word."; // The already visible "ta" moves to the next row.
+    frame(game, w);
+    assert(reader == reinterpret_cast<std::uintptr_t>(wrapped) && !column && !mode && scroll == -72);
+}
+
+void reward_names(Game& game) {
+    auto w = seed();
+    w.tracker_tab = house;
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
+    w.command_room = std::make_shared<CommandRoom>();
+    w.command_room->aliases[8] = "Star Conductor (MusicPeer)";
+    const std::string owner = "star conductor \x8fmusicpeer\x90 is ^";
+    const std::string item = "stop at the affected part and melt quickly - madness udine quarter";
+    w.npc_rewards[40] = {item, 8, false};
+    part = 1;
+    talk(game, w, 31);
+    assert(last_text.find(owner + item + "^.") != last_text.npos);
+    assert(last_text.find("^mission star^.") != last_text.npos);
+    w.outgoing.clear();
+    const std::string long_item = item + " followed by the extended version of the original song";
+    w.npc_rewards[40].label = long_item;
+    frame(game, w);
+    assert(last_text.find(owner + long_item + "^.") != last_text.npos);
+    w.npc_rewards[40].label = ":;?!/\\<>()";
+    frame(game, w);
+    assert(last_text.find("^\x87\x88?!\x8b\x8c\x8d>\x8f\x90^.") != last_text.npos);
+    for (const char* region : {"czech", "polish"}) {
+        game.region = region;
+        talk(game, w, 31);
+        assert(last_text.find("star conductor ?musicpeer? is ^???" "!???" ">??^.") != last_text.npos);
+    }
+    game.region.clear();
+    w.options["missions"] = Json::array();
+    w.npc_rewards[40].label = std::string(512, 'X');
+    w.command_room->aliases[8] = std::string(256, 'A');
+    talk(game, w, 31);
+    assert(last_text.size() == 250 && last_text.find("^mission star^") == last_text.npos);
+    assert(last_text.find(std::string(30, 'a') + " " + std::string(30, 'a')) != last_text.npos);
+    assert(last_text.find("... is ^") != last_text.npos);
+    assert(last_text.find(std::string(30, 'x') + " " + std::string(30, 'x')) != last_text.npos);
+    assert(last_text.substr(last_text.size() - 5) == "...^.");
+    w.npc_rewards[40].label = std::string("^Map\0", 5) + u8"\t\n~Width🌟^";
+    frame(game, w);
+    assert(last_text.find("^?map ?width??^.") != last_text.npos);
+    assert(w.outgoing.empty() && part == 1 && dialog == 1 && subtitles == 1);
+
+    game.region = "russian";
+    part = -1;
+    talk(game, w, 31);
+    assert(last_text.find(russian_subtitle(u"спасибо, что нашёл ^ухо^!")) == 0);
+    assert(last_text.find(russian_subtitle(u"награда для ")) != last_text.npos);
+    w.npc_rewards[40].label = "filler item";
+    frame(game, w);
+    assert(last_text.find(russian_subtitle(u"^обычный предмет^.")) != last_text.npos);
+    w.options["potato_head_reward_hint"] = 1;
+    talk(game, w, 31);
+    assert(last_text.find("^filler item^.") != last_text.npos); // An exact foreign name can coincide with a class label.
+    w.npc_rewards[40].label = "(a>b)";
+    frame(game, w);
+    assert(last_text.find("^?a?b?^.") != last_text.npos);
+    game.region.clear();
+}
+
+void ordinary_hamm(Game& game) {
+    auto w = seed();
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
+    w.tracker_tab = house;
+    w.locations["Andy's House - Hamm's 50 Coins Token"] = 60;
+    w.active_ids.insert(60);
+    auto expect = [&](int cinematic, bool paid, const char* english, const char16_t* translation) {
+        const int before = wraps;
+        missions_frame(game, w, true);
+        assert(dialog == cinematic && given == paid && wraps == before && !w.npc_dialogue.file);
+        assert(last_text == (game.region == "russian" ? russian_subtitle(translation) : english));
+        assert(w.outgoing.empty() && w.pending_ids.empty());
+    };
+    for (const char* region : {"us", "french", "russian"}) {
+        game.region = region;
+        w.options["hamm_checks"] = 1;
+        w.checked_ids.clear();
+        contact_hamm(game, w, 49, 0);
+        expect(1, false, "bring me ^fifty coins^ for an ^ap reward^.", u"принеси ^пятьдесят монет^ за ^награду ап^.");
+        contact_hamm(game, w, 50, -1);
+        w.checked_ids.insert(60); // The room acknowledges Hamm after contact, before the post-update.
+        expect(10, true, "well done, buzz! pick up your ^ap reward^.", u"молодец, базз! забери ^награду ап^.");
+        contact_hamm(game, w, 50, 0);
+        expect(1, true, "you already have my reward, buzz!", u"базз, ты уже получил мою награду!");
+        w.checked_ids.clear();
+        w.options["hamm_checks"] = 0;
+        contact_hamm(game, w, 50, 0);
+        expect(1, true, "hello, buzz!", u"привет, базз!");
+    }
 }
 } // namespace
 
 int Game::file() const { return current_file; }
 
 std::uintptr_t Game::address(std::string_view name) const {
+    if (name == "NGNLoader::GetTextureDataIndex") return reinterpret_cast<std::uintptr_t>(&texture_index);
+    if (name == "NGNLoader::GetTextureDataByIndex") return reinterpret_cast<std::uintptr_t>(&texture_slot);
+    if (name == "Renderer::g_isSoftwareRendering") return reinterpret_cast<std::uintptr_t>(&software);
     if (name == "Renderer::g_enableCinematicBars") return reinterpret_cast<std::uintptr_t>(&dialog);
     if (name == "Toy2::Dialogue::g_unk50A518") return reinterpret_cast<std::uintptr_t>(&subtitles);
+    if (name == "Toy2::Dialogue::g_subtitleBoxAnim") return reinterpret_cast<std::uintptr_t>(&anim);
     if (name == "Toy2::Dialogue::g_dialogueScript") return reinterpret_cast<std::uintptr_t>(script);
     if (name == "Toy2::Camera::g_unk50A294") return reinterpret_cast<std::uintptr_t>(&cursor);
     if (name == "Toy2::Gadget::g_unk830D48") return reinterpret_cast<std::uintptr_t>(&part);
+    if (name == "Toy2::Gadget::g_unk830D1C") return reinterpret_cast<std::uintptr_t>(&given);
+    if (name == "Toy2::Collectables::g_pickupTable") return reinterpret_cast<std::uintptr_t>(&pickups);
     if (name == "Toy2::g_buzzActor") return reinterpret_cast<std::uintptr_t>(buzz);
     if (name == "Toy2::Dialogue::WrapSubtitleText") return reinterpret_cast<std::uintptr_t>(&wrap);
+    if (name == "Toy2::Dialogue::g_subtitleBuffer") return reinterpret_cast<std::uintptr_t>(cells.data());
+    if (name == "Toy2::Dialogue::g_subtitleText") return reinterpret_cast<std::uintptr_t>(&reader);
+    if (name == "Toy2::Dialogue::g_subtitleWrapBuffer") return reinterpret_cast<std::uintptr_t>(wrapped);
+    if (name == "Toy2::Dialogue::g_subtitleColumn") return reinterpret_cast<std::uintptr_t>(&column);
+    if (name == "Toy2::Dialogue::g_subtitleRowStart") return reinterpret_cast<std::uintptr_t>(&row);
+    if (name == "Toy2::Dialogue::g_subtitleScroll") return reinterpret_cast<std::uintptr_t>(&scroll);
+    if (name == "Toy2::Dialogue::g_subtitleFontPage") return reinterpret_cast<std::uintptr_t>(&font);
+    if (name == "Toy2::Dialogue::g_subtitleMode") return reinterpret_cast<std::uintptr_t>(&mode);
     std::abort();
 }
 
 void moves_committed(const World&) {}
+bool coinlog_enabled() { return false; }
+void log(std::string_view) { std::abort(); }
+bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }
 
 } // namespace ap
 
@@ -225,4 +625,9 @@ int main() {
     ap::received_stars();
     ap::tracker(game);
     ap::offers(game);
+    ap::late_reward(game);
+    ap::closing_dialogue(game);
+    ap::wrapped_endings(game);
+    ap::reward_names(game);
+    ap::ordinary_hamm(game);
 }

@@ -1,4 +1,7 @@
 #include "missions.hpp"
+#include "commands.hpp"
+#include "overlay_font.hpp"
+#include "russian_subtitle.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -30,18 +33,27 @@ struct Speakers {
     int file, hamm, toy_owner, potato;
     const char* toys;
     const char* part;
+    const char16_t* russian_toys;
+    const char16_t* russian_part;
 };
 
 // Actor arguments of each level's dialogue, Hamm reward and Potato Head return calls.
 constexpr Speakers speakers[] = {
-    {1, 30, 1, 31, "sheep", "Ear"}, {2, 15, 6, -1, "troops", ""},
-    {4, 20, 18, 21, "little tikes", "Eye"}, {5, 20, 19, -1, "ducklings", ""},
-    {7, 1, 12, 14, "chicks", "Arm"}, {8, 0, 2, -1, "aliens", ""},
-    {10, 6, 0, 7, "mice", "Foot"}, {11, 0, 1, -1, "critters", ""},
-    {13, 6, 7, 8, "passenger tikes", "Mouth"}, {14, 39, 40, -1, "pieces of luggage", ""},
+    {1, 30, 1, 31, "sheep", "Ear", u"овечек", u"ухо"},
+    {2, 15, 6, -1, "troops", "", u"солдат", u""},
+    {4, 20, 18, 21, "little tikes", "Eye", u"малышей", u"глаз"},
+    {5, 20, 19, -1, "ducklings", "", u"утят", u""},
+    {7, 1, 12, 14, "chicks", "Arm", u"цыплят", u"руку"},
+    {8, 0, 2, -1, "aliens", "", u"пришельцев", u""},
+    {10, 6, 0, 7, "mice", "Foot", u"мышат", u"ногу"},
+    {11, 0, 1, -1, "critters", "", u"зверьков", u""},
+    {13, 6, 7, 8, "passenger tikes", "Mouth", u"пассажиров", u"рот"},
+    {14, 39, 40, -1, "pieces of luggage", "", u"чемоданов", u""},
 };
 
 void shop_dialogue(NpcDialogue& page, const World& state, const std::string& level, int coins) {
+    page.shop = true;
+    page.coins = coins;
     page.hint_mode = state.option("hamm_shop_hints") ? 2 : 0;
     const auto& prices = state.options.at("hamm_shop_prices").at(level);
     for (int slot = 1; slot <= state.option("hamm_shop_items"); ++slot) {
@@ -54,87 +66,192 @@ void shop_dialogue(NpcDialogue& page, const World& state, const std::string& lev
             page.rows.emplace_back(id, "Slot " + std::to_string(slot) + ", " + price + " coins: ");
         }
     }
-    page.prompt = page.rows.empty() ? "My shop is empty!" : "Hamm's shop.";
-    page.prompt += " You keep your " + std::to_string(coins) + " coins. " + std::to_string(page.scouts.size() - page.rows.size()) +
-                   " of " + std::to_string(page.scouts.size()) + " claimed.";
 }
 
 enum class Talk { offer, hand_in, returned };
 
-void quest_dialogue(NpcDialogue& page, const World& state, const Speakers& scene, bool toy, Talk talk) {
+std::string subtitle_name(std::string_view name, std::string_view region = "us") {
+    constexpr std::string_view glyphs = "abcdefghijklmnopqrstuvwxyz0123456789.,?!'-*";
+    constexpr std::string_view punctuation = ":;?!/\\<>()"; // Native font bytes 0x87-0x90.
+    const bool extended = region != "czech" && region != "polish" && region != "russian";
+    std::string out;
+    int word = 0;
+    for (unsigned char c : name) {
+        if ((c & 0xc0) == 0x80) continue; // One replacement per unsupported UTF-8 character.
+        if (c <= ' ') {
+            if (word) out += ' ';
+            word = 0;
+            continue;
+        }
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (glyphs.find(c) == glyphs.npos && !(c == '>' && region != "russian")) {
+            const auto index = punctuation.find(c);
+            c = extended && index != punctuation.npos ? static_cast<unsigned char>(0x87 + index) : '?';
+        }
+        if (word == 30) { // The wrapper searches backward for a space. Leave room for an ellipsis and punctuation.
+            out += ' ';
+            word = 0;
+        }
+        out += static_cast<char>(c);
+        ++word;
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out.empty() ? "?" : out;
+}
+
+void fit_name(std::string& name, std::size_t limit) {
+    if (name.size() > limit) name.replace(limit - 3, name.npos, "...");
+}
+
+void quest_dialogue(NpcDialogue& page, const World& state, const Speakers& scene, bool toy, Talk talk, bool russian) {
     const std::string level(level_name(scene.file));
     const auto name = level + (toy ? " - Missing Toys Token" : std::string(" - Give Potato Head His ") + scene.part);
-    const std::string target = toy ? std::string("five ") + scene.toys : scene.part;
+    std::string target;
+    if (toy) target = localized(russian, "^five^ ^", u"^пять^ ^") + localized(russian, scene.toys, scene.russian_toys) + "^";
+    else target = "^" + (russian ? russian_subtitle(scene.russian_part) : subtitle_name(scene.part)) + "^";
     const bool complete = talk == Talk::returned || (talk == Talk::offer && state.checked(name));
-    if (complete) page.prompt = "Thanks, Buzz! You already returned my " + target + ".";
-    else if (talk == Talk::hand_in) page.prompt = "Thanks for finding my " + target + "!" + (toy ? " Pick up your reward." : "");
-    else {
-        page.prompt = "Bring back my " + target + ".";
-        if (toy && scene.file == 2) page.prompt += " Look for their flares.";
+    if (complete) {
+        page.prompt = localized(russian, "thanks, buzz! you already returned my ", u"спасибо, базз! ты уже вернул мне ") + target + ".";
+    } else if (talk == Talk::hand_in) {
+        page.prompt = localized(russian, "thanks for finding my ", u"спасибо, что нашёл ") + target + "!";
+        if (toy) page.prompt += localized(russian, " pick up your reward.", u" забери награду.");
+    } else {
+        page.prompt = localized(russian, "bring back my ", u"верни мне ") + target + ".";
+        if (toy && scene.file == 2) page.prompt += localized(russian, " look for their ^flares^.", u" ищи их ^сигнальные огни^.");
     }
 
-    if (talk == Talk::offer && reveal_npc_item(state, name)) page.hint_mode = 2;
+    page.class_only = !reveal_npc_item(state, name);
+    if (talk == Talk::offer && !page.class_only) page.hint_mode = 2;
     if (!complete && state.active(name)) {
-        const Id id = state.locations.at(name);
-        page.rows.emplace_back(id, "Reward: ");
-        page.scouts.push_back(id);
+        page.reward = state.locations.at(name);
+        page.scouts.push_back(page.reward);
     }
     if (const Id star = mission_star_for_event(state, name); star && state.active_ids.count(star)) {
-        if (!complete) page.prompt += " You also earn a Mission Star.";
+        if (!complete) page.prompt += localized(russian, " you also earn a ^mission star^.", u" ты также получишь ^звезду миссии^.");
         if (page.hint_mode && !state.checked_ids.count(star)) page.scouts.push_back(star);
     }
 }
 
-int part_before_dialogue;
-bool box_was_open;
+void wrap_subtitle(Game& game, const char* text) {
+    auto& wrapped = game.at<char[540]>("Toy2::Dialogue::g_subtitleWrapBuffer");
+    const auto start = reinterpret_cast<std::uintptr_t>(wrapped);
+    auto& reader = game.at<std::uintptr_t>("Toy2::Dialogue::g_subtitleText");
+    const auto consumed = reader - start;
+    const std::string typed(wrapped, std::min<std::size_t>(consumed, sizeof wrapped));
+    auto wrap = reinterpret_cast<int (*)(const char*)>(game.address("Toy2::Dialogue::WrapSubtitleText"));
+    wrap(text);
+    if (!consumed) return;
 
-void open_dialogue(Game& game, World& state, int file, int cinematic) {
+    auto& mode = game.at<int>("Toy2::Dialogue::g_subtitleMode");
+    auto& column = game.at<int>("Toy2::Dialogue::g_subtitleColumn");
+    auto& row = game.at<int>("Toy2::Dialogue::g_subtitleRowStart");
+    if (consumed < sizeof wrapped && std::equal(typed.begin(), typed.end(), wrapped)) {
+        if (!wrapped[consumed]) mode = 2;
+        else if (mode == 2) {
+            // At the terminator the game skips the normal row advance and full-page wait.
+            if (column == 36) {
+                column = 0;
+                row = 36 - row;
+            }
+            mode = column == 0 && row == 0 ? 1 : 0;
+        }
+        return;
+    }
+
+    auto& cells = game.at<std::int16_t[72]>("Toy2::Dialogue::g_subtitleBuffer");
+    std::fill(std::begin(cells), std::end(cells), 0x20);
+    reader = start;
+    column = row = mode = 0;
+    game.at<int>("Toy2::Dialogue::g_subtitleScroll") = -72;
+    game.at<int>("Toy2::Dialogue::g_subtitleFontPage") = 0;
+}
+
+void native_dialogue(Game& game, const World& state, NpcDialogue& page) {
+    const bool russian = game.region == "russian";
+    std::string text = page.prompt;
+    if (page.reward) {
+        auto it = state.npc_rewards.find(page.reward);
+        if (it == state.npc_rewards.end()) {
+            text += state.online ? localized(russian, " waiting for the room...", u" жду ответа сервера...")
+                                 : localized(russian, " room offline.", u" нет связи с сервером.");
+        } else {
+            const auto& reward = it->second;
+            auto who = localized(russian, "player ", u"игрока ") + std::to_string(reward.player);
+            if (state.command_room) {
+                auto alias = state.command_room->aliases.find(reward.player);
+                if (alias != state.command_room->aliases.end()) who = subtitle_name(alias->second, game.region);
+            }
+            std::string label;
+            if (russian && page.class_only) {
+                if (reward.label == "progressive item") label = russian_subtitle(u"важный предмет");
+                else if (reward.label == "useful item") label = russian_subtitle(u"полезный предмет");
+                else label = russian_subtitle(u"обычный предмет");
+            } else label = subtitle_name(reward.label, game.region);
+            text += localized(russian, " the reward for ", u" награда для ");
+            const auto verb = localized(russian, " is ^", u" - ^");
+            // Two wrapped rows consume at least 36 source columns: 2*250+36+1 fits the native 540 bytes.
+            const auto budget = 250 - text.size() - verb.size() - 2; // Reserve the closing "^.".
+            fit_name(who, budget - std::min(label.size(), budget / 2));
+            fit_name(label, budget - who.size());
+            text += who + verb + label + "^.";
+        }
+    }
+    if (text == page.subtitle) return;
+    wrap_subtitle(game, text.c_str());
+    page.subtitle = std::move(text);
+}
+
+int part_before_dialogue;
+bool box_active;
+
+NpcDialogue open_dialogue(Game& game, const World& state, int file, int cinematic) {
     const auto* scene = std::find_if(std::begin(speakers), std::end(speakers),
                                     [file](const Speakers& row) { return row.file == file; });
-    if (scene == std::end(speakers)) return;
+    if (scene == std::end(speakers)) return {};
 
     // A token pickup can also show subtitles. Only the NPC script contains a speaker index.
     auto script = game.address("Toy2::Dialogue::g_dialogueScript");
     auto cursor = game.at<std::uintptr_t>("Toy2::Camera::g_unk50A294");
-    if (cursor < script || cursor >= script + 23 * sizeof(int)) return;
+    if (cursor < script || cursor >= script + 23 * sizeof(int)) return {};
     int actor = reinterpret_cast<const int*>(script)[6];
-    if (actor < 0) return;
+    if (actor < 0) return {};
 
     NpcDialogue page;
+    const bool russian = game.region == "russian";
     if (actor == scene->hamm && cinematic == 1 && state.option("hamm_checks") == 2) {
         const auto coins = *reinterpret_cast<const std::int16_t*>(game.address("Toy2::g_buzzActor") + 0x9e);
         shop_dialogue(page, state, std::string(level_name(file)), coins);
-    } else if (actor == scene->hamm && state.option("hamm_checks") == 1 && (cinematic == 1 || cinematic == 10)) {
-        if (state.checked(std::string(level_name(file)) + " - Hamm's 50 Coins Token")) return;
-        page.prompt = cinematic == 10 ? "Well done, Buzz! Pick up your AP reward." : "Bring me fifty coins for an AP reward.";
+        const auto text = overlay_font(game) ? " "
+            : localized(russian, "hamm's shop. you keep your coins.", u"лавка хэмма. монеты остаются у тебя.");
+        wrap_subtitle(game, text.c_str());
     } else if (actor == scene->toy_owner && (cinematic == 1 || cinematic == 11)) {
-        quest_dialogue(page, state, *scene, true, cinematic == 11 ? Talk::hand_in : Talk::offer);
+        quest_dialogue(page, state, *scene, true, cinematic == 11 ? Talk::hand_in : Talk::offer, russian);
     } else if (actor == scene->potato && cinematic == 1) {
         auto talk = Talk::offer;
         if (part_before_dialogue == 0) talk = Talk::returned;
         if (part_before_dialogue < 0) talk = Talk::hand_in;
-        quest_dialogue(page, state, *scene, false, talk);
-    } else return;
+        quest_dialogue(page, state, *scene, false, talk, russian);
+    } else return {};
 
-    // The original box keeps its camera, confirm key and reward action. Its regional font cannot draw every AP name.
-    auto wrap = reinterpret_cast<int (*)(const char*)>(game.address("Toy2::Dialogue::WrapSubtitleText"));
-    wrap(" ");
     page.file = file;
-    state.npc_dialogue = std::move(page);
+    if (!page.shop) native_dialogue(game, state, page);
+    return page;
 }
 
 void npc_dialogue_frame(Game& game, World& state, int file, bool after) {
     const int cinematic = game.at<int>("Renderer::g_enableCinematicBars");
     auto& page = state.npc_dialogue;
     const bool open = cinematic && game.at<int>("Toy2::Dialogue::g_unk50A518");
+    const bool active = open && game.at<int>("Toy2::Dialogue::g_subtitleBoxAnim") >= 0;
+    const bool was_active = std::exchange(box_active, active);
     if (page.file && (!open || page.file != file)) page = {};
     if (!after) {
-        box_was_open = open;
-        if (!open) part_before_dialogue = game.at<int>("Toy2::Gadget::g_unk830D48");
+        if (!active) part_before_dialogue = game.at<int>("Toy2::Gadget::g_unk830D48");
+        else if (page.reward) native_dialogue(game, state, page);
         return;
     }
-    if (!open) return;
-    if (!box_was_open && !page.file) open_dialogue(game, state, file, cinematic);
+    if (!active) return;
+    if (!was_active) page = open_dialogue(game, state, file, cinematic);
     if (!state.online || page.scouts.empty()) return;
     std::vector<Id> ids;
     for (Id id : page.scouts) {
