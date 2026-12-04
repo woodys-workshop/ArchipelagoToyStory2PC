@@ -11,18 +11,26 @@ static bool bound = true;
 bool save_binding_ready() { return bound; }
 int World::option(std::string_view key) const { return options.value(std::string(key), 0); }
 static int file = 1, texture = 75, flushes = 0;
-static int software = 0;
+static int software = 0, hints_frames = 0;
+static std::uint32_t pixel;
 static hud_font::BitmapNode atlas{};
 static hud_font::TextureSlot slot{{}, 75, &atlas};
 static int subtitle = 0;
 static std::int16_t paused = 0;
 static bool gameplay = true;
 bool in_gameplay_frame() { return gameplay; }
-std::vector<std::string> hints_menu_frame(const Game&, World&) { return {}; }
+static std::vector<HudLine> menu;
+std::vector<HudLine> hints_menu_frame(const Game&, World&) { ++hints_frames; return menu; }
+static int mask_texture = 76, mask_requests = 0;
+int overlay_mask_texture(const Game& game, const std::uint32_t* pixels) {
+    assert(&game == native_game && texture && (!pixels || pixels == &pixel));
+    ++mask_requests;
+    return pixels ? mask_texture : 0;
+}
 static std::string painted;
 static std::vector<std::pair<int, int>> positions;
-static std::vector<std::uint32_t> markers;
-static int marker_row = -1, band = 0;
+static std::vector<std::uint32_t> inks;
+static int band = 0;
 static void (*hook)();
 static void flush() { ++flushes; }
 static int texture_id(int wanted) {
@@ -38,28 +46,29 @@ static void sprite(float x, float y, float width, float height, const UV* first,
     const bool offer = subtitle && gameplay && world.npc_dialogue.shop && world.npc_dialogue.file == file;
     const int top = offer ? 30 : paused ? 170 : (subtitle && gameplay ? 72 : 52);
     const int row = static_cast<int>(y * 256);
-    if (!id && x == 0) {
-        assert(y == 0 && width == 1 && color == 0xff000000 && flags == 0xc40);
+    if (!id) { // The panel background is the only untextured sprite.
+        assert(x == 0 && y == 0 && width == 1 && color == 0xff000000 && flags == 0xc40);
         band = static_cast<int>(height * 256);
         return;
     }
     assert(!band); // The band is queued after the page, so the game draws it first.
-    if (!id) {
-        assert(x == 8.0f / 512 && width == 5.0f / 512 && height == 5.0f / 256 && flags == 0xc40);
-        marker_row = row - 2;
-        markers.push_back(color);
-        return;
-    }
     assert(width == 8.0f / 512 && height == 8.0f / 256 && x >= 16.0f / 512 && x + width <= 496.0f / 512);
-    assert(row >= top && (row - top) % 10 == 0 && row + 10 <= 200); // Rows of 10 units that end above the lower HUD.
-    assert(last->u - first->u == 8.0f / 256 && last->v - first->v == 8.0f / 256);
-    assert(id == texture && color == 0xffffffff && flags == 0xc40);
-    int tile = (static_cast<int>(first->u * 256) - 128) / 8 + (static_cast<int>(first->v * 256) - 64);
+    int menu_y = menu.size() > 1 ? 100 - 5 * static_cast<int>(menu.size()) : 157;
+    bool menu_row = paused && !menu.empty() && row >= menu_y && (row - menu_y) % 10 == 0 &&
+                    row < menu_y + 10 * static_cast<int>(menu.size());
+    assert(menu_row || (row >= top && (row - top) % 10 == 0 && row + 10 <= 200));
+    const bool masked = id != texture;
+    assert((masked ? id == mask_texture : color == 0xffffffff) && flags == 0xc40);
+    const int size = masked ? 64 : 256;
+    assert(last->u - first->u == 8.0f / size && last->v - first->v == 8.0f / size);
+    int u = static_cast<int>(first->u * size) - (masked ? 0 : 128);
+    int v = static_cast<int>(first->v * size) - (masked ? 0 : 64);
+    assert(u >= 0 && u < 64 && u % 8 == 0 && v >= 0 && v % 8 == 0);
+    int tile = u / 8 + v;
     assert(tile >= 0 && tile < static_cast<int>(glyphs.size()));
     painted += glyphs[tile];
     positions.emplace_back(static_cast<int>(x * 512), row);
-    assert(marker_row < 0 || positions.back() == std::make_pair(16, marker_row)); // A marker starts its entry's first row.
-    marker_row = -1;
+    inks.push_back(masked ? color : 0);
 }
 std::uintptr_t Game::address(std::string_view key) const {
     if (key == "Toy2::RenderGame") return 0x10000;
@@ -78,27 +87,83 @@ bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintp
     hook = reinterpret_cast<void(*)()>(replacement);
     return true;
 }
-static void step(std::string_view expected, const std::vector<std::uint32_t>& colors = {}, int black = 0) {
+static void frame(const HudLine& expected, int black = 0, bool stock_only = false) {
+    constexpr std::uint32_t tints[] = {0, 0xffffffff, 0xffff0000, 0xff00ff00, 0xff00ffff, 0xffff00ff, 0xff247024, 0xff7c3800, 0xff484848};
+    std::string text;
+    std::vector<std::uint32_t> colors;
+    bool colored = false;
+    for (const auto& span : expected) {
+        for (char c : span.text) {
+            if (c == ' ') continue;
+            text += c;
+            colors.push_back(stock_only ? 0 : tints[static_cast<int>(span.color)]);
+            if (span.color != HudColor::stock) colored = true;
+        }
+    }
     int before = flushes;
     painted.clear();
     positions.clear();
-    markers.clear();
-    band = 0;
+    inks.clear();
+    band = mask_requests = 0;
     hook();
-    // An offer page first draws the native sprites, then its lines on a black band from the top edge.
-    assert(flushes == before + (black ? 2 : 1) && painted == expected && markers == colors && band == black);
+    assert(flushes == before + (black ? 2 : 1) && band == black);
+    assert(mask_requests == int(colored) && painted == text && inks == colors);
 }
+static void step(std::string_view expected) { frame({{std::string(expected)}}); }
 static void post(OverlayCategory c, std::string_view msg) {
     std::lock_guard lock(world_mutex);
     queue_overlay(world, c, msg);
 }
 
+static void font_availability() {
+    items = notices = {};
+    paused = 1;
+    menu = {{{"hints", HudColor::orange}}};
+    assert(queue_overlay(world, OverlayCategory::received, HudLine{{"item", HudColor::lime}}));
+    auto hidden = [] {
+        const int before = hints_frames;
+        step("");
+        assert(hints_frames == before && items.size() == 1 && items.front().until == Clock::time_point::max());
+    };
+    for (int missing : {0, -1, 2001}) {
+        texture = missing;
+        hidden();
+    }
+    texture = 75;
+    slot.bitmap = nullptr;
+    hidden();
+    slot.bitmap = &atlas;
+    atlas.texture = nullptr;
+    hidden(); // Hardware cannot use the CPU pixels alone.
+    software = 1;
+    atlas.texture = &pixel;
+    atlas.pixels = nullptr;
+    hidden(); // Software cannot use the GPU texture alone.
+
+    const HudLine visible{{"item", HudColor::lime}, {"hints", HudColor::orange}};
+    software = 0;
+    frame(visible, 0, true); // The GPU texture supplies ordinary glyphs without a CPU copy.
+    assert(items.front().until > Clock::now());
+    atlas.pixels = &pixel;
+    atlas.width = 128;
+    frame(visible, 0, true); // A usable stock atlas need not have the mask's source dimensions.
+    atlas.width = 256;
+    atlas.texture = nullptr;
+    software = 1;
+    frame(visible); // A CPU-only software atlas can supply the mask.
+    software = 0;
+    atlas.texture = &pixel;
+    paused = 0;
+    menu.clear();
+}
+
 static void subtitle_layout() {
     items = notices = {};
-    std::string left(47, 'x'), right(58, 'y');
-    queue_overlay(world, OverlayCategory::received, left + " " + right, 3);
+    std::string left(60, 'x'), right(58, 'y');
+    HudLine item{{left, HudColor::lime}, {" "}, {right, HudColor::cyan}};
+    queue_overlay(world, OverlayCategory::received, item);
     auto receipt = [&](int top) {
-        step("progression:" + left + right, {0xff00ff00});
+        frame(item);
         assert(positions.front() == std::make_pair(16, top));
         assert(positions[positions.size() - 59] == std::make_pair(488, top));
         assert(positions[positions.size() - 58] == std::make_pair(32, top + 10)); // A second row is indented.
@@ -127,7 +192,9 @@ static void subtitle_layout() {
     subtitle = 1;
     const std::string notice(60, 'n');
     post(OverlayCategory::system, notice + " " + right);
-    step(notice + right + "progression:" + left + right, {0xff00ff00}); // A notice is drawn above the items.
+    auto both = item;
+    both.insert(both.begin(), {notice + right});
+    frame(both); // A notice is drawn above the items.
     assert(positions.front() == std::make_pair(16, 72) && positions.back() == std::make_pair(488, 102));
     const auto notice_until = notices.front().until;
     paused = 1;
@@ -138,10 +205,17 @@ static void subtitle_layout() {
     assert(positions.front() == std::make_pair(16, 170) && positions.back() == std::make_pair(488, 180));
     assert(notices.front().until == notice_until && items.back().until == Clock::time_point::max());
     notices = {};
-    step("progression:" + left + right + "late", {0xff00ff00}); // Without the notice both items fit.
+    item.push_back({"late"});
+    frame(item); // Without the notice both items fit.
     assert(positions.back().second == 190);
     paused = 0;
     gameplay = true;
+}
+
+static std::string row_text(const Row& row) {
+    std::string text;
+    for (const auto& glyph : row) text += glyph.c;
+    return text;
 }
 
 static void dialogue() {
@@ -151,47 +225,58 @@ static void dialogue() {
     world.npc_dialogue.coins = 7;
     world.command_room = std::make_shared<CommandRoom>();
     world.command_room->aliases[8] = "Ren\xc3\xa9^%s";
+    const char* labels[] = {"named progression", "named trap", "progressive item", "progressive item", "useful item", "filler item"};
+    HudLine greeting{{"hamm's "}, {"ap items", HudColor::lime}, {". "}, {"you keep your 7 coins", HudColor::lime}, {". 0 of 6 claimed."}};
+    HudLine expected = greeting;
     for (Id id = 1; id <= 6; ++id) {
-        world.npc_dialogue.rows.emplace_back(id, "12 coins: ");
+        const auto slot = "slot " + std::to_string(id) + ", 12 coins: ";
+        world.npc_dialogue.rows.emplace_back(id, slot);
         world.npc_dialogue.scouts.push_back(id);
-        world.npc_rewards[id] = {"progressive item", 8, id == 6};
+        world.npc_rewards[id] = {labels[id - 1], 8, id <= 4};
+        expected.push_back({slot + "ren? s's "});
+        expected.push_back({labels[id - 1], id <= 4 ? HudColor::lime : HudColor::stock});
     }
+    expected.push_back({"press jump to continue."});
     step(""); // Non-shop NPCs use their native dialogue, even with a reward row.
     world.npc_dialogue.shop = true;
     atlas.texture = nullptr;
     step(""); // Leave the native subtitle uncovered when the stock HUD font is missing.
-    atlas.texture = &atlas;
-    for (int i = 0; i < 2; ++i) {
-        Page page;
-        assert(visible_message(page) && page.shop && page.entries.size() == 8);
-        for (size_t n = 1; n < 7; ++n) {
-            assert(page.entries[n].lines[0] == "12 coins: ren? s's progressive item");
-            assert(page.entries[n].color == (n == 6 ? 0xff00ff00 : 0)); // The item list's square for progression.
-        }
-    }
-    std::string rows;
-    for (int i = 0; i < 6; ++i) rows += "12coins:ren?s'sprogressiveitem";
+    atlas.texture = &pixel;
     for (int pausing : {0, 1}) {
         paused = pausing; // The frame that enters pause still has the native box under the page.
-        step("hamm'sshop.youkeepyour7coins.0of6claimed." + rows + "pressjumptocontinue.", {0xff00ff00}, 112);
+        frame(expected, 112);
         assert(positions.front() == std::make_pair(16, 30) && positions.back().second == 100);
     }
     paused = 0;
     post(OverlayCategory::received, "Waiting");
+    world.command_room->aliases.erase(8);
+    Page unaliased;
+    assert(visible_message(unaliased));
+    assert(row_text(unaliased.entries[1].lines[0]) == "slot 1, 12 coins: player 8's named progression");
     world.command_room->aliases[8] = std::string(256, 'x');
     world.npc_rewards[1].label.assign(512, 'Y');
     Page long_entry;
     assert(visible_message(long_entry));
-    assert(long_entry.entries[1].lines[0].find("...'s") != std::string::npos);
-    assert(long_entry.entries[1].lines[1].substr(57) == "...");
+    assert(row_text(long_entry.entries[1].lines[0]) == "slot 1, 12 coins: " + std::string(21, 'x') + "...'s");
+    assert(row_text(long_entry.entries[1].lines[1]) == "  " + std::string(55, 'y') + "...");
     assert(items.size() == 1 && items.front().until == Clock::time_point::max()); // The item waits behind the offer.
     paused = 1;
     gameplay = false;
     step("waiting"); // A paused frame of the talk draws the list, like any paused frame.
     paused = 0;
     gameplay = true;
+    world.npc_dialogue.rows.resize(1);
+    world.npc_rewards.erase(1);
+    for (bool online : {false, true}) {
+        world.online = online;
+        auto waiting = greeting;
+        waiting.back().text = ". 5 of 6 claimed.";
+        waiting.push_back({online ? "slot 1, 12 coins: waiting for the room..." : "slot 1, 12 coins: room offline."});
+        waiting.push_back({"press jump to continue."});
+        frame(waiting, 70);
+    }
     world.npc_dialogue.rows.clear();
-    step("myshopisempty!youkeepyour7coins.6of6claimed.pressjumptocontinue.", {}, 70);
+    frame({{"my shop is empty! you keep your 7 coins. 6 of 6 claimed. press jump to continue."}}, 70);
     world.npc_dialogue.shop = false;
     step("waiting");
     assert(positions.front().second == 72);
@@ -211,7 +296,7 @@ static void feed_cycle() {
     step("");
 
     const auto original_revision = item_feed_revision();
-    const char* status[] = {"itemfeed:off", "itemfeed:sent", "itemfeed:received", "itemfeed:both"};
+    const char* status[] = {"off", "sent", "received", "both"};
     const char* feed[] = {"", "sent", "got", "sentgot"};
     const std::size_t count[] = {0, 1, 1, 2};
     std::string old;
@@ -224,7 +309,7 @@ static void feed_cycle() {
             assert(world.local.at("feed_mode") == mode);
             assert(items.empty()); // No item of the previous mode survives Select.
         }
-        step(status[mode]); // The newest notice replaces the one on screen.
+        frame({{"item feed: "}, {status[mode], HudColor::lime}}); // The newest notice replaces the one on screen.
         notices.front().until = Clock::now() - 1s;
         step("");
 
@@ -252,11 +337,65 @@ static void feed_cycle() {
     }
 }
 
+static void styled_wraps() {
+    notices = items = {};
+    const std::string first(51, 'x'), last(12, 'y');
+    HudLine message{{"Got "}, {first + " " + last, HudColor::lime}, {" from "}, {"Ren\xc3\xa9^<red>", HudColor::cyan}};
+    queue_overlay(world, OverlayCategory::received, message);
+    HudLine expected{{"got"}, {first + last, HudColor::lime}, {"from"}, {"ren? <red>", HudColor::cyan}};
+    frame(expected);
+    const auto first_row = std::string_view("got").size() + first.size();
+    assert(positions[first_row] == std::make_pair(32, 62)); // The item name continues on the next line.
+    mask_texture = 0;
+    frame(expected, 0, true); // One failed lookup; every glyph uses its original gold tile.
+    mask_texture = 76;
+    frame(expected);
+
+    items = {};
+    std::string player(27, 'p');
+    queue_overlay(world, OverlayCategory::sent, {{"Sent "}, {"Booster", HudColor::magenta}, {" to "}, {player + " " + player, HudColor::cyan}});
+    frame({{"sent"}, {"booster", HudColor::magenta}, {"to"}, {player + player, HudColor::cyan}});
+    assert(positions[positions.size() - player.size()] == std::make_pair(32, 62));
+
+    for (int length : {56, 106}) {
+        items.clear();
+        const std::string name(length, 'z');
+        queue_overlay(world, OverlayCategory::sent, {{"Sent "}, {name, HudColor::lime}, {" to "}, {"Bob", HudColor::cyan}});
+        frame({{"sent "}, {name, HudColor::lime}, {" to "}, {"bob", HudColor::cyan}});
+        assert(positions[58] == std::make_pair(488, 52) && positions[59] == std::make_pair(32, 62));
+    }
+
+    items = {};
+    std::string head(58, 'a');
+    queue_overlay(world, OverlayCategory::received, {{head, HudColor::cyan}, {"MESSAGE", HudColor::white}, {std::string(1000, 'b'), HudColor::red}});
+    frame({{head, HudColor::cyan}, {"message", HudColor::white}, {std::string(50, 'b') + "...", HudColor::red}});
+    assert(positions[59] == std::make_pair(488, 52) && positions[60] == std::make_pair(32, 62));
+    assert(positions.back() == std::make_pair(488, 62));
+}
+
+static void menu_layout() {
+    notices = items = {};
+    paused = 1;
+    menu = {{{"  lab   "}, {"open    ", HudColor::green}, {"done    ", HudColor::grey}},
+            {{"> Ren\xc3\xa9 <  ", HudColor::orange}}};
+    frame({{"lab"}, {"open", HudColor::green}, {"done", HudColor::grey}, {"> ren? <", HudColor::orange}}, 256);
+    assert(positions[0] == std::make_pair(176, 90) && positions[3] == std::make_pair(224, 90) && positions[7] == std::make_pair(288, 90));
+    assert(positions[11] == std::make_pair(216, 100) && positions.back() == std::make_pair(272, 100));
+    menu = {{{"> randomizer hints <", HudColor::orange}}};
+    queue_overlay(world, OverlayCategory::system, HudLine{{"Both", HudColor::lime}});
+    frame({{"both", HudColor::lime}, {"> randomizer hints <", HudColor::orange}});
+    assert(positions[0].second == 170 && positions[4].second == 157);
+    menu.clear();
+    paused = 0;
+}
+
 int check() {
     Game game;
     std::string why;
     assert(install_overlay(game, why));
-    atlas.texture = &atlas;
+    atlas.texture = &pixel;
+    atlas.pixels = &pixel;
+    atlas.width = atlas.height = 256;
     const char* feed[] = {"", "sent", "got!", "sentgot!"};
     const std::size_t count[] = {0, 1, 1, 2};
     for (int mode = 0; mode <= 3; ++mode) {
@@ -270,7 +409,10 @@ int check() {
         assert(items.size() == count[mode]);
         post(OverlayCategory::system, "Hamm (15 coins): A\nFish\tfrom Zo\xc3\xab%s ~");
         step(std::string("hamm(15coins):afishfromzo?s") + feed[mode]);
-        for (int i = 0; i < 30; ++i) post(OverlayCategory::sent, "other");
+        for (int i = 0; i < 30; ++i) {
+            const bool accepted = (mode & 1) && items.size() < 20;
+            assert(queue_overlay(world, OverlayCategory::sent, HudLine{{"other"}}) == accepted);
+        }
         assert(items.size() == (mode & 1 ? 20 : count[mode])); // Five drawn and 15 waiting.
     }
     file = 16;
@@ -280,26 +422,24 @@ int check() {
     file = 1;
     bound = false;
     step("");
-    post(OverlayCategory::system, "forbidden");
+    assert(!queue_overlay(world, OverlayCategory::system, HudLine{{"forbidden"}}));
     assert(notices.size() == 1);
     bound = true;
     world.ready = false;
     step("");
-    post(OverlayCategory::system, "forbidden");
+    assert(!queue_overlay(world, OverlayCategory::system, HudLine{{"forbidden"}}));
     assert(notices.size() == 1);
     world.ready = true;
-    texture = 0;
-    step("");
-    texture = 75;
-    auto split = wrap(std::string(55, 'X') + " 123456");
-    assert(split[0] == std::string(55, 'x') && split[1] == "  123456");
-    auto longword = wrap(std::string(1000, 'A'));
-    assert(longword[0] == std::string(60, 'a'));
-    assert(longword[1] == "  " + std::string(55, 'a') + "...");
-    assert(wrap(" \t\n ")[0].empty());
+    font_availability();
+    auto split = wrap({{std::string(55, 'X') + " 123456"}});
+    assert(row_text(split[0]) == std::string(55, 'x') && row_text(split[1]) == "  123456");
+    assert(wrap({{" \t\n "}})[0].empty());
+    assert(wrap({{std::string(510, ' ')}, {"\t\t"}, {"outside the byte limit"}})[0].empty());
 
     items = {};
     notices = {};
+    assert(!queue_overlay(world, OverlayCategory::sent, HudLine{{""}}));
+    assert(!queue_overlay(world, OverlayCategory::sent, HudLine{{" \t"}}));
     std::string full_line(60, 'x');
     post(OverlayCategory::sent, full_line);
     step(full_line);
@@ -319,27 +459,37 @@ int check() {
     step("");
     feed_cycle();
     world.options["on_screen_item_feed"] = 3;
-    const char* labels[] = {"filler:", "progression:", "useful:", "progression:", "trap:", "trap:", "trap:", "trap:"};
-    const std::uint32_t colors[] = {0xff00ffff, 0xff00ff00, 0xffff00ff, 0xff00ff00, 0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000};
+    const HudColor colors[] = {HudColor::cyan, HudColor::lime, HudColor::magenta, HudColor::lime,
+                               HudColor::red, HudColor::red, HudColor::red, HudColor::red};
+    assert(item_color(-1) == HudColor::stock);
     for (auto direction : {OverlayCategory::sent, OverlayCategory::received}) {
         items = notices = {};
-        for (int flags = 0; flags <= 7; ++flags) queue_overlay(world, direction, "Some item", flags);
-        queue_overlay(world, OverlayCategory::system, "Now Playing", 4);
+        const bool sent = direction == OverlayCategory::sent;
+        for (int flags = 0; flags <= 7; ++flags) {
+            queue_overlay(world, direction, {{sent ? "Sent " : "Got "}, {"Some item", item_color(flags)},
+                                            {sent ? " to " : " from "}, {"Player 2", HudColor::cyan}});
+        }
+        post(OverlayCategory::system, "Now Playing: Andy's House");
         // Five items at once below the notice, each with its own color. The others wait and move up.
         for (int first = 0; first <= 7; ++first) {
-            std::string text = "nowplaying";
-            std::vector<std::uint32_t> squares;
+            HudLine text{{"now playing: andy's house"}};
+            int rows = 0;
             for (int flags = first; flags <= 7 && flags < first + 5; ++flags) {
-                text += std::string(labels[flags]) + "someitem";
-                squares.push_back(colors[flags]);
+                text.push_back({sent ? "sent" : "got"});
+                text.push_back({"some item", colors[flags]});
+                text.push_back({sent ? " to " : " from "});
+                text.push_back({"player 2", HudColor::cyan});
+                ++rows;
             }
-            step(text, squares);
-            assert(positions.back().second == 52 + 10 * static_cast<int>(squares.size()));
+            frame(text);
+            assert(positions.back().second == 52 + 10 * rows);
             assert(items.size() <= shown || items[shown].until == Clock::time_point::max());
             items.front().until = Clock::now() - 1s;
         }
-        step("nowplaying");
+        step("now playing: andy's house");
     }
+    styled_wraps();
+    menu_layout();
     subtitle_layout();
     dialogue();
     std::cout << "All overlay behavior checks passed.\n";

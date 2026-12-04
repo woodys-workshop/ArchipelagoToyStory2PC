@@ -131,6 +131,7 @@ Game* map_game;
 void (*native_end_of_card)();
 void (*native_menu_text)(int, const char*, int);
 void (*draw_text)(const char*, int, int);
+void (*draw_bitmap_text)(const char*, int, int, std::uint8_t, std::uint8_t, std::uint8_t, int);
 bool denied_jump;
 
 struct CountLabel {
@@ -169,26 +170,33 @@ void display_card(int card, int& native_token_counter) {
     native_token_counter = std::clamp(world.count("Pizza Planet Token"), 0, 99);
     const int tickets = std::clamp(world.count("Final Showdown Ticket"), 0, 4);
     const auto gate = level_gate(world, file);
+    const bool open = gate.open();
     const int souls = file == 15 ? missing_final_souls(world) : 0;
-    const bool waiting_for_boss = gate.open() && file != 15 && file % 3 == 0 && !boss_souls_ready(world, file);
-    const bool tally = gate.open() && file != 15 && world.option("game_mode") == 1; // Tickets open levels only in Linear mode.
+    const bool waiting_for_boss = open && file != 15 && file % 3 == 0 && !boss_souls_ready(world, file);
+    const bool tally = open && file != 15 && world.option("game_mode") == 1; // Tickets open levels only in Linear mode.
     // RenderGame polled the next Jump. Consume a denied press until release, even if the gate opens.
     auto& buttons = map_game->at<std::uint16_t>("InputManager::g_curButtonsPressed");
-    denied_jump = (buttons & 0x4000) && (denied_jump || !gate.open());
+    denied_jump = (buttons & 0x4000) && (denied_jump || !open);
     if (denied_jump) buttons &= 0xbfff;
     lock.unlock();
 
     const auto& text = map_game->region == "russian" ? russian_labels : english_labels;
-    const char* prefix = gate.open() ? text.open : text.locked;
     int y = 80;
     auto line = [&](const char* format, auto... values) {
         char label[48];
-        const auto start = std::strlen(prefix);
-        std::memcpy(label, prefix, start);
-        std::snprintf(label + start, sizeof(label) - start, format, values...);
-        draw_text(label, y, 256);
+        std::snprintf(label, sizeof(label), format, values...);
+        int x = 256;
+        if (y == 80) {
+            const char* prefix = open ? text.open : text.locked;
+            // The selector centers each string and advances 13 pixels per byte, including spaces.
+            const int prefix_width = 13 * static_cast<int>(std::strlen(prefix));
+            const int label_width = 13 * static_cast<int>(std::strlen(label));
+            const int left = x - (prefix_width + label_width) / 2;
+            draw_bitmap_text(prefix, y, left + prefix_width / 2, open ? 0 : 255, open ? 255 : 0, 0, 0x60);
+            x = left + prefix_width + label_width / 2;
+        }
+        draw_text(label, y, x);
         y += 20;
-        prefix = "";
     };
     if (gate.missing_tokens) line(text.tokens.for_count(gate.missing_tokens), gate.missing_tokens);
     if (gate.required_tickets) line(text.tickets.for_count(gate.required_tickets), tickets, gate.required_tickets);
@@ -197,7 +205,7 @@ void display_card(int card, int& native_token_counter) {
     if (souls) line(text.missing_souls.for_count(souls), souls);
     else if (waiting_for_boss) line("%s", text.boss_souls);
     else if (tally) line(text.tally, tickets);
-    else if (gate.open()) line("%s", text.ready);
+    else if (open) line("%s", text.ready);
 }
 
 // Nullsub6 runs at the end of each selector iteration with no arguments pushed.
@@ -248,6 +256,7 @@ bool install_progress_display(Game& game, std::string& reason) {
     const auto site = tick + (game.region == "italian" ? 0xdfa : 0xdd0);
     static constexpr std::uint8_t tail[] = {0x8b, 0x44, 0x24, 0x20, 0x99, 0x33, 0xc2, 0x2b, 0xc2, 0x83, 0xf8, 0x1c};
     if (std::memcmp(reinterpret_cast<const void*>(site + 5), tail, sizeof(tail)) != 0) return refuse(reason, "Unrecognized level selector display call");
+    draw_bitmap_text = reinterpret_cast<decltype(draw_bitmap_text)>(game.address("Renderer::Sprite::DrawBitmapText"));
     native_end_of_card = reinterpret_cast<decltype(native_end_of_card)>(game.address("Nullsub6"));
     return register_game_call(site, native_end_of_card, end_of_card, reason) && install_title_display(game, reason);
 }

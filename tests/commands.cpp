@@ -253,8 +253,9 @@ void test_videos() {
                        {"Andy's House - Hamm's Shop - Slot 1", 4}, {"Construction Yard - Worker Tike - Bulldozer", 5},
                        {"Al's Toy Barn - Chick - Shipping Boxes", 6}, {"Al's Toy Barn - Coin - Shipping - Tall Stack near Battery", 7},
                        {"Al's Toy Barn - Coin - Shipping - Tallest Stack near Chick", 8}, {"Al's Penthouse - Talk to Rex", 9},
-                       {"Andy's House - Star Command Mission - Race Token", 10}, {"Andy's House - Give Potato Head His Ear", 11}};
-    state.active_ids = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11}; // The mission's underlying race check is inactive.
+                       {"Andy's House - Star Command Mission - Race Token", 10}, {"Andy's House - Give Potato Head His Ear", 11},
+                       {"Construction Yard - Coin - SW Area - Above Cinderblock", 12}};
+    state.active_ids = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; // The mission's underlying race check is inactive.
     assert(has(run("/skipvideos"), "Bombs Away! - Defeat Reward 1 -- Base") && has(run("/skipvideos Ba"), "/boss"));
     auto house = run("/skipvideos AH");
     assert(has(house, "[video A] https://media.example/race") && has(house, "[video B] https://media.example/race2"));
@@ -286,6 +287,7 @@ void test_videos() {
     auto potato = run("/explain AH Give Potato Head His Ear");
     assert(has(potato, "Return the Missing Ear") && once(potato, "Soul of Mr. Potato Head: missing."));
     assert(has(run("/explain CY Worker Tike - Bulldozer"), "/toy"));
+    assert(has(run("/explain CY Coin - SW Area - Above Cinderblock"), "Base route: Double Jump or Ledge Grab\n"));
     assert(!has(run("/explain ATB Chick - Shipping Boxes"), "Soul of Chick"));
     state.options["missing_toy_souls"] = 1;
     auto chick = run("/explain ATB Chick - Shipping Boxes");

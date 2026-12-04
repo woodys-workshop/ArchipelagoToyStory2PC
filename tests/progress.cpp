@@ -10,6 +10,7 @@ Game game{"us"};
 std::uint16_t buttons;
 int save_loaded;
 std::vector<std::string> lines;
+int prefix_x;
 constexpr std::uint16_t jump = 0x4000, right = 0x20;
 constexpr Id token = 1966211117, ticket = 1966211101, unlock = 1966211116;
 constexpr Id woody = 1966211172, jessie = 1966211187, star = 1966211158;
@@ -31,9 +32,28 @@ void receive(std::initializer_list<Id> ids) {
     assert(receive_items(world, world.receipts.size(), items, reason) == ReceiptResult::ok);
 }
 
-void capture(const char* text, int y, int x) {
-    assert(x == 256 && y == 80 + 20 * static_cast<int>(lines.size()));
+void capture_status(const char* text, int y, int x, std::uint8_t red, std::uint8_t green, std::uint8_t blue, int arg) {
+    const std::string_view prefix(text);
+    const bool open = prefix == "open: " || prefix == "oskqyso. ";
+    assert(open || prefix == "locked: " || prefix == "hakqyso. ");
+    assert(red == (open ? 0 : 255) && green == (open ? 255 : 0) && blue == 0 && arg == 0x60);
+    assert(lines.empty() && y == 80);
+    prefix_x = x;
     lines.emplace_back(text);
+}
+
+void capture(const char* text, int y, int x) {
+    if (y == 80) {
+        assert(lines.size() == 1);
+        const int prefix_width = 13 * static_cast<int>(lines.front().size());
+        const int left = prefix_x - prefix_width / 2;
+        lines.front() += text;
+        assert(left == 256 - 13 * static_cast<int>(lines.front().size()) / 2);
+        assert(x - 13 * static_cast<int>(std::strlen(text)) / 2 == left + prefix_width);
+    } else {
+        assert(x == 256 && y == 80 + 20 * static_cast<int>(lines.size()));
+        lines.emplace_back(text);
+    }
 }
 
 void title_menu() {
@@ -127,6 +147,12 @@ void token_only_final() {
     assert(level_accessible(world, 15) && buttons == jump && lines == std::vector<std::string>{"open: ready to enter"});
     sample(1);
     assert(lines == std::vector<std::string>{"open: ready to enter"}); // Open mode has no ticket tally.
+    game.region = "russian";
+    sample(1);
+    assert(lines == std::vector<std::string>{"oskqyso. mogno cojsi"});
+    sample(2);
+    assert(lines == std::vector<std::string>{"hakqyso. ntgfn kl)w tqocn'"});
+    game.region = "us";
 }
 
 void donated_ticket() {
@@ -171,6 +197,7 @@ int main() {
     using namespace ap;
     map_game = &game;
     draw_text = capture;
+    draw_bitmap_text = capture_status;
     combined_final();
     linear_mission_stars();
     token_only_final();

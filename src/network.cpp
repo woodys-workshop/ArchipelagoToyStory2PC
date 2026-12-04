@@ -138,11 +138,11 @@ struct Room {
     std::set<Id> requested_scouts;
     std::map<Id, Receipt> waiting_scouts;
     struct PrintMessage {
-        struct Name { size_t offset, length; int player; Id id; bool item; };
+        struct Name { size_t offset, length; Id id; int player; bool item; };
+        struct Sent { Id item; int recipient, flags; std::uint64_t revision; };
         std::string line;
         std::vector<Name> names;
-        std::optional<std::uint64_t> feed_revision;
-        int flags = 0;
+        std::optional<Sent> sent;
         Clock::time_point deadline = Clock::now() + 5s;
     };
     std::deque<PrintMessage> waiting_messages;
@@ -273,8 +273,8 @@ struct Room {
                 i = waiting_scouts.erase(i);
             } else ++i;
         }
-        flush_messages();
         if (!requested_games.empty()) send({{"cmd", "GetDataPackage"}, {"games", {*requested_games.begin()}}});
+        flush_messages();
     }
 
     void data_package(const Json& p) {
@@ -339,9 +339,9 @@ struct Room {
             if (revision != item_feed_revision()) return;
             for (size_t i = previous; i < world.receipts.size(); ++i) {
                 const auto& item = world.receipts[i];
-                const auto from = players.find(item.player);
-                const std::string sender = from == players.end() ? "Server" : from->second;
-                queue_overlay(world, OverlayCategory::received, "Got " + display_name(true, staged.slot, item.item) + " from " + sender, item.flags);
+                const HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)},
+                                   {" from "}, {player_name(item.player), HudColor::cyan}};
+                if (!queue_overlay(world, OverlayCategory::received, line)) break;
             }
         }
     }
@@ -568,17 +568,29 @@ struct Room {
             line.replace(i->offset, i->length, display_name(i->item, i->player, i->id));
         }
         if (!line.empty()) log(line);
-        if (message.feed_revision) {
+        if (const auto& sent = message.sent) {
+            const HudLine spans{{"Sent "}, {display_name(true, sent->recipient, sent->item), item_color(sent->flags)},
+                                {" to "}, {player_name(sent->recipient), HudColor::cyan}};
             std::lock_guard lock(world_mutex);
-            if (*message.feed_revision == item_feed_revision()) queue_overlay(world, OverlayCategory::sent, line, message.flags);
+            if (sent->revision == item_feed_revision()) queue_overlay(world, OverlayCategory::sent, spans);
         }
     }
 
     void flush_messages(bool closing = false) {
         while (!waiting_messages.empty()) {
-            const auto& message = waiting_messages.front();
-            if (!closing && Clock::now() < message.deadline && std::any_of(message.names.begin(), message.names.end(),
-                    [this](const auto& name) { return needs_names(name.player); })) break;
+            auto& message = waiting_messages.front();
+            if (message.sent) {
+                std::lock_guard lock(world_mutex);
+                if (!(feed_mode(world) & 1) || message.sent->revision != item_feed_revision()) message.sent.reset();
+            }
+            if (!closing && Clock::now() < message.deadline) {
+                if (message.sent && needs_names(message.sent->recipient)) {
+                    // Recheck the feed before starting a HUD-only request that waited behind another catalog.
+                    if (requested_games.empty()) request_names(message.sent->recipient);
+                    break;
+                }
+                if (std::any_of(message.names.begin(), message.names.end(), [this](const auto& name) { return needs_names(name.player); })) break;
+            }
             emit_message();
         }
     }
@@ -595,6 +607,11 @@ struct Room {
         flush_messages();
     }
 
+    std::string player_name(int id) const {
+        auto player = players.find(id);
+        return player == players.end() ? (id ? "Player " + std::to_string(id) : "Server") : player->second;
+    }
+
     void print(const Json& p) {
         PrintMessage message;
         auto& line = message.line;
@@ -602,10 +619,13 @@ struct Room {
         const bool item_send = live && message_type == "ItemSend";
         const bool personal_send = item_send && p.at("item").at("player") == staged.slot;
         const bool resolve_names = item_send || (live && message_type == "Hint");
-        if (personal_send && !command_room->local_recipients.count(static_cast<int>(number(p.at("receiving"), 0, max_slots)))) {
-            message.flags = static_cast<int>(number(p.at("item").at("flags"), 0, 7));
-            std::lock_guard lock(world_mutex);
-            message.feed_revision = item_feed_revision();
+        if (personal_send) {
+            int recipient = static_cast<int>(number(p.at("receiving"), 0, max_slots));
+            if (!command_room->local_recipients.count(recipient)) {
+                const auto& item = p.at("item");
+                std::lock_guard lock(world_mutex);
+                message.sent = {number(item.at("item")), recipient, static_cast<int>(number(item.at("flags"), 0, 7)), item_feed_revision()};
+            }
         }
         for (const auto& part : array(p.at("data"), 1024)) {
             const auto& s = part.at("text").get_ref<const std::string&>();
@@ -613,15 +633,16 @@ struct Room {
             if (type == "player_id") {
                 Id id = decimal(s);
                 require(id >= 0 && id <= max_slots, "Invalid player in room message");
-                auto player = players.find(static_cast<int>(id));
-                line += player == players.end() ? (id ? "Player " + std::to_string(id) : "Server") : player->second;
+                line += player_name(static_cast<int>(id));
             } else if (type == "item_id" || type == "location_id") {
                 int player = static_cast<int>(number(part.at("player"), 0, max_slots));
                 const bool item = type == "item_id";
                 const auto id = decimal(s);
                 const auto offset = line.size();
                 line += display_name(item, player, id);
-                if (resolve_names && needs_names(player)) message.names.push_back({offset, line.size() - offset, player, id, item});
+                if (resolve_names && needs_names(player)) {
+                    message.names.push_back({offset, line.size() - offset, id, player, item});
+                }
             } else {
                 line += s.substr(0, 4096);
             }
@@ -645,10 +666,10 @@ struct Room {
             const int price = staged.options.at("hamm_shop_prices").at(location.substr(0, pos)).at(static_cast<size_t>(number - 1));
             offer = "Hamm slot " + std::to_string(number) + " (" + std::to_string(price) + " coins)";
         }
-        offer += ": " + label + " for " + players.at(item.player);
+        offer += ": " + label + " for " + player_name(item.player);
         log(offer);
         std::lock_guard lock(world_mutex);
-        world.npc_rewards[item.location] = {std::move(label), item.player, shop && reveal && (item.flags & 5) != 0};
+        world.npc_rewards[item.location] = {std::move(label), item.player, shop && (item.flags & 5) != 0};
     }
 
     void scout_info(const Json& p) {
@@ -659,7 +680,7 @@ struct Room {
             const auto id = number(item.at("item"));
             const auto slot = static_cast<int>(number(item.at("player"), 1, max_slots));
             const auto flags = static_cast<int>(number(item.at("flags"), 0, 7));
-            require(staged.active_ids.count(loc) && games.count(slot) && players.count(slot), "Invalid LocationInfo slot or location");
+            require(staged.active_ids.count(loc) && games.count(slot), "Invalid LocationInfo slot or location");
             scouts.push_back({id, loc, slot, flags});
         }
         for (const auto& item : scouts) {

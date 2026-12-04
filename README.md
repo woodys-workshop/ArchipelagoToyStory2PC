@@ -18,7 +18,7 @@ See [APWorld rules and shared progress](docs/parity.md) for native check trigger
 
 ## Build
 
-Use Python 3.10+, CMake 3.18+ and Ninja. Place `toystory2.apworld` in the repository root or pass `--apworld PATH` to the build. From the repository root:
+Use Python 3.10+, CMake 3.18+ and Ninja. Build with the `toystory2.apworld` that generated your room. For public versions, download the archive from the matching [APWorld release](https://github.com/woodys-workshop/Archipelago-Toy-Story-2/releases). Place it in the repository root or pass `--apworld PATH` to the build. From the repository root:
 
 - **Windows:** In an x86 Native Tools Command Prompt for Visual Studio, run `python build.py`.
 - **Cross-compiling with LLVM:** Prepare the x86 MSVC and Windows SDK with [xwin](https://github.com/Jake-Shadle/xwin): `xwin --arch x86 splat --output /path/to/sdk`. Run `python3 build.py /path/to/sdk`. The SDK directory must contain `crt/` and `sdk/`. Use `clang-cl` compatible with the selected MSVC STL headers, plus `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.

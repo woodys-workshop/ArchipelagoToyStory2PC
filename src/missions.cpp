@@ -221,7 +221,7 @@ NpcDialogue open_dialogue(Game& game, const World& state, int file, int cinemati
     if (actor == scene->hamm && cinematic == 1 && state.option("hamm_checks") == 2) {
         const auto coins = *reinterpret_cast<const std::int16_t*>(game.address("Toy2::g_buzzActor") + 0x9e);
         shop_dialogue(page, state, std::string(level_name(file)), coins);
-        const auto text = overlay_font(game) ? " "
+        const auto text = overlay_font(game).texture ? " "
             : localized(russian, "hamm's shop. you keep your coins.", u"лавка хэмма. монеты остаются у тебя.");
         wrap_subtitle(game, text.c_str());
     } else if (actor == scene->toy_owner && (cinematic == 1 || cinematic == 11)) {

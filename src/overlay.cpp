@@ -19,22 +19,14 @@ using namespace std::chrono_literals;
 // The HUD font advances 8 units on a 512-wide screen. Leave 16 units on each side.
 constexpr std::size_t columns = 60;
 constexpr std::string_view glyphs = "abcdefghijklmnopqrstuvwxyz0123456789.,:;?!/\\<>()'-";
-using Message = std::array<std::string, 2>;
+struct Glyph { char c; HudColor color; };
+using Row = std::vector<Glyph>;
+using Message = std::array<Row, 2>;
 
 struct Notice {
     Message lines;
-    std::uint32_t color = 0;
     Clock::time_point until = Clock::time_point::max(); // Set when the entry is first drawn.
 };
-
-struct ItemStyle { const char* label; std::uint32_t color; };
-
-ItemStyle item_style(int flags) {
-    if (flags & 4) return {"Trap: ", 0xffff0000};
-    if (flags & 1) return {"Progression: ", 0xff00ff00};
-    if (flags == 0) return {"Filler: ", 0xff00ffff};
-    return {"Useful: ", 0xffff00ff};
-}
 
 constexpr std::size_t shown = 5, limit = 20; // Items drawn at once, and items kept including those that wait.
 std::deque<Notice> items, notices; // Protected by world_mutex. notices holds at most the latest button notice.
@@ -44,12 +36,6 @@ void (__cdecl *flush_sprites)();
 struct UV { float u, v; };
 void (__cdecl *queue_sprite)(float, float, float, float, const UV*, const UV*, int, std::uint32_t, int);
 
-int feed_mode(const World& state) {
-    const auto found = state.local.find("feed_mode");
-    if (found != state.local.end() && in_range(*found, 0, 3)) return found->get<int>();
-    return state.option("on_screen_item_feed");
-}
-
 char hud_character(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return static_cast<char>(c - 'A' + 'a');
     if (glyphs.find(static_cast<char>(c)) != std::string_view::npos) return static_cast<char>(c);
@@ -57,23 +43,46 @@ char hud_character(unsigned char c) {
     return ' ';
 }
 
-Message wrap(std::string_view input) {
-    std::string clean;
-    for (unsigned char byte : input.substr(0, 512)) {
-        if ((byte & 0xc0) == 0x80) continue; // One placeholder per non-ASCII UTF-8 character.
-        char c = hud_character(byte);
-        if (c == ' ' && (clean.empty() || clean.back() == ' ')) continue;
-        clean += c;
-        if (clean.size() == 2 * columns + 2) break; // Both lines, their separator and one character of overflow.
+Row hud_row(const HudLine& text, bool padded) {
+    Row row;
+    const auto width = padded ? columns : 2 * columns + 2; // Two lines, their separator and one character of overflow.
+    row.reserve(width);
+    std::size_t bytes_left = 512;
+    for (const auto& span : text) {
+        if (!bytes_left || row.size() == width) break;
+        auto bytes = std::string_view(span.text).substr(0, bytes_left);
+        bytes_left -= bytes.size();
+        for (unsigned char byte : bytes) {
+            if ((byte & 0xc0) == 0x80) continue; // One placeholder per non-ASCII UTF-8 character.
+            char c = hud_character(byte);
+            if (!padded && c == ' ' && (row.empty() || row.back().c == ' ')) continue;
+            row.push_back({c, span.color});
+            if (row.size() == width) break;
+        }
     }
-    if (!clean.empty() && clean.back() == ' ') clean.pop_back();
-    if (clean.size() <= columns) return {clean, ""};
+    if (!padded && !row.empty() && row.back().c == ' ') row.pop_back();
+    return row;
+}
 
-    auto split = clean.rfind(' ', columns);
-    if (split == clean.npos) split = columns;
-    Message lines{clean.substr(0, split), "  " + clean.substr(clean[split] == ' ' ? split + 1 : split)};
-    if (lines[1].size() > columns) lines[1] = lines[1].substr(0, columns - 3) + "...";
-    return lines;
+Message wrap(const HudLine& text) {
+    auto row = hud_row(text, false);
+    if (row.size() <= columns) return {std::move(row), Row{}};
+
+    constexpr std::size_t indent = 2, second_width = columns - indent;
+    auto split = columns;
+    while (split && row[split].c != ' ') --split;
+    // Split a word if an early space would truncate text that fits across both rows.
+    if (!split || (row.size() > split + 1 + second_width && row.size() <= columns + second_width)) split = columns;
+    const auto start = row[split].c == ' ' ? split + 1 : split;
+    Row continuation(indent, {' ', HudColor::stock});
+    continuation.insert(continuation.end(), row.begin() + start, row.end());
+    if (continuation.size() > columns) {
+        const Glyph dot{'.', continuation[columns - 3].color};
+        continuation.resize(columns - 3);
+        continuation.insert(continuation.end(), 3, dot);
+    }
+    row.resize(split);
+    return {std::move(row), std::move(continuation)};
 }
 
 struct Page {
@@ -86,28 +95,30 @@ void show_shop(Page& page, const World& state) {
     const auto& talk = state.npc_dialogue;
     page.shop = true;
     page.message_y = 30;
-    std::string greeting = talk.rows.empty() ? "My shop is empty!" : "Hamm's shop.";
+    const auto emphasis = talk.rows.empty() ? HudColor::stock : HudColor::lime;
+    HudLine greeting;
+    if (talk.rows.empty()) greeting = {{"My shop is empty! "}};
+    else greeting = {{"Hamm's "}, {"AP items", emphasis}, {". "}};
+    greeting.push_back({"You keep your " + std::to_string(talk.coins) + " coins", emphasis});
     const auto claimed = talk.scouts.size() - talk.rows.size();
-    greeting += " You keep your " + std::to_string(talk.coins) + " coins. " + std::to_string(claimed) +
-                " of " + std::to_string(talk.scouts.size()) + " claimed.";
+    greeting.push_back({". " + std::to_string(claimed) + " of " + std::to_string(talk.scouts.size()) + " claimed."});
     page.entries.push_back({wrap(greeting)});
     for (const auto& [id, prefix] : talk.rows) {
-        std::string line = prefix;
-        std::uint32_t color = 0;
+        HudLine line{{prefix}};
         auto found = state.npc_rewards.find(id);
-        if (found == state.npc_rewards.end()) line += state.online ? "Waiting for the room..." : "Room offline.";
+        if (found == state.npc_rewards.end()) line.push_back({state.online ? "Waiting for the room..." : "Room offline."});
         else {
             const auto& reward = found->second;
             std::string who = "Player " + std::to_string(reward.player);
             const auto& aliases = state.command_room->aliases;
             if (auto it = aliases.find(reward.player); it != aliases.end()) who = it->second;
             if (who.size() > 24) who = who.substr(0, 21) + "...";
-            if (reward.progressive) color = item_style(1).color;
-            line += who + "'s " + reward.label;
+            line.push_back({who + "'s "});
+            line.push_back({reward.label, reward.progressive ? HudColor::lime : HudColor::stock});
         }
-        page.entries.push_back({wrap(line), color});
+        page.entries.push_back({wrap(line)});
     }
-    page.entries.push_back({wrap("Press Jump to continue.")}); // The band covers the native prompt.
+    page.entries.push_back({wrap({{"Press Jump to continue."}})}); // The band covers the native prompt.
 }
 
 bool visible_message(Page& page) {
@@ -142,24 +153,43 @@ bool visible_message(Page& page) {
     return !page.entries.empty();
 }
 
-void draw_line(const std::string& line, int x, int y, int texture) {
-    for (char c : line) {
-        auto tile = glyphs.find(c);
+std::uint32_t tint(HudColor color) {
+    switch (color) {
+    case HudColor::red: return 0xffff0000;
+    case HudColor::lime: return 0xff00ff00;
+    case HudColor::cyan: return 0xff00ffff;
+    case HudColor::magenta: return 0xffff00ff;
+    // At the default gamma the renderer doubles each vertex color channel.
+    case HudColor::green: return 0xff247024;
+    case HudColor::orange: return 0xff7c3800;
+    case HudColor::grey: return 0xff484848;
+    default: return 0xffffffff;
+    }
+}
+
+void draw_line(const Row& line, int x, int y, const OverlayFont& font, int& mask) {
+    for (const auto& glyph : line) {
+        auto tile = glyphs.find(glyph.c);
         if (tile != glyphs.npos) {
-            // Texture 31 has the same small Latin alphabet even on the Russian disc.
-            int u = 128 + 8 * static_cast<int>(tile % 8);
-            int v = 64 + 8 * static_cast<int>(tile / 8);
-            UV first{u / 256.0f, v / 256.0f}, last{(u + 8) / 256.0f, (v + 8) / 256.0f};
-            queue_sprite(x / 512.0f, y / 256.0f, 8 / 512.0f, 8 / 256.0f, &first, &last, texture, 0xffffffff, 0xc40);
+            if (glyph.color != HudColor::stock && mask < 0) mask = overlay_mask_texture(*native_game, font.mask_pixels);
+            const bool colored = glyph.color != HudColor::stock && mask > 0;
+            // The mask contains the 64x64 Latin alphabet block from the 256x256 stock atlas.
+            int u = (colored ? 0 : 128) + 8 * static_cast<int>(tile % 8);
+            int v = (colored ? 0 : 64) + 8 * static_cast<int>(tile / 8);
+            float size = colored ? 64.0f : 256.0f;
+            UV first{u / size, v / size}, last{(u + 8) / size, (v + 8) / size};
+            queue_sprite(x / 512.0f, y / 256.0f, 8 / 512.0f, 8 / 256.0f, &first, &last,
+                         colored ? mask : font.texture, colored ? tint(glyph.color) : 0xffffffff, 0xc40);
         }
         x += 8;
     }
 }
 
 void __cdecl draw_and_flush() {
-    const int texture = overlay_font(*native_game);
-    std::vector<std::string> menu;
-    if (texture && native_game->at<std::int16_t>("Toy2::g_isPaused") && save_binding_ready()) {
+    const auto font = overlay_font(*native_game);
+    int mask = -1; // Resolve once, on the first colored glyph of this frame.
+    std::vector<HudLine> menu;
+    if (font.texture && native_game->at<std::int16_t>("Toy2::g_isPaused") && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
         menu = hints_menu_frame(*native_game, world);
     }
@@ -168,29 +198,23 @@ void __cdecl draw_and_flush() {
     if (page_open) flush_sprites();
     int black = page_open ? 256 : 0; // The screen is black from its top edge down to this y.
     Page page;
-    if (visible_message(page)) {
-        if (texture) {
-            int y = page.message_y;
-            // The game's sprite list draws in reverse insertion order. Put the offer above its native subtitle box.
-            if (page.shop) flush_sprites();
-            for (const auto& entry : page.entries) {
-                if (entry.color) {
-                    // The Latin glyphs are gold. An untextured sprite preserves the item's actual hue.
-                    UV first{0, 0}, last{1, 1};
-                    queue_sprite(8 / 512.0f, (y + 2) / 256.0f, 5 / 512.0f, 5 / 256.0f, &first, &last, 0, entry.color, 0xc40);
-                }
-                for (const auto& line : entry.lines) {
-                    if (line.empty()) continue;
-                    draw_line(line, 16, y, texture);
-                    y += 10;
-                }
+    if (font.texture && visible_message(page)) {
+        int y = page.message_y;
+        // The game's sprite list draws in reverse insertion order. Put the offer above its native subtitle box.
+        if (page.shop) flush_sprites();
+        for (const auto& entry : page.entries) {
+            for (const auto& line : entry.lines) {
+                if (line.empty()) continue;
+                draw_line(line, 16, y, font, mask);
+                y += 10;
             }
-            if (page.shop) black = std::max(y + 2, 70); // The native box ends at y=68 on nine discs.
         }
+        if (page.shop) black = std::max(y + 2, 70); // The native box ends at y=68 on nine discs.
     }
     int y = page_open ? 100 - 5 * static_cast<int>(menu.size()) : 157;
-    for (const auto& line : menu) {
-        draw_line(line, 256 - 4 * static_cast<int>(line.size()), y, texture);
+    for (const auto& spans : menu) {
+        const auto line = hud_row(spans, true);
+        draw_line(line, 256 - 4 * static_cast<int>(line.size()), y, font, mask);
         y += 10;
     }
     UV first{0, 0}, last{1, 1};
@@ -199,7 +223,20 @@ void __cdecl draw_and_flush() {
 }
 }
 
+HudColor item_color(int flags) {
+    if (flags < 0) return HudColor::stock;
+    if (flags & 4) return HudColor::red;
+    if (flags & 1) return HudColor::lime;
+    return flags == 0 ? HudColor::cyan : HudColor::magenta;
+}
+
 std::uint64_t item_feed_revision() { return feed_revision; }
+
+int feed_mode(const World& state) {
+    const auto found = state.local.find("feed_mode");
+    if (found != state.local.end() && in_range(*found, 0, 3)) return found->get<int>();
+    return state.option("on_screen_item_feed");
+}
 
 void cycle_item_feed(World& state) {
     constexpr const char* names[] = {"Off", "Sent", "Received", "Both"};
@@ -207,26 +244,27 @@ void cycle_item_feed(World& state) {
     state.local["feed_mode"] = mode;
     ++feed_revision;
     items = {};
-    queue_overlay(state, OverlayCategory::system, std::string("Item Feed: ") + names[mode]);
+    queue_overlay(state, OverlayCategory::system, {{"Item Feed: "}, {names[mode], HudColor::lime}});
 }
 
 void queue_overlay(const World& state, OverlayCategory category, std::string_view text) {
-    queue_overlay(state, category, text, -1);
+    queue_overlay(state, category, HudLine{{std::string(text.substr(0, 512))}});
 }
 
-void queue_overlay(const World& state, OverlayCategory category, std::string_view text, int item_flags) {
-    if (!state.ready || !save_binding_ready()) return;
+bool queue_overlay(const World& state, OverlayCategory category, const HudLine& text) {
+    if (!state.ready || !save_binding_ready()) return false;
     const bool system = category == OverlayCategory::system;
     if (!system) {
         const int direction = category == OverlayCategory::sent ? 1 : 2;
-        if (!(feed_mode(state) & direction)) return;
+        if (!(feed_mode(state) & direction)) return false;
     }
     auto& queue = system ? notices : items;
     if (system) queue = {}; // A notice confirms the latest button press and replaces an older one.
-    if (queue.size() == limit || text.empty()) return;
-    const auto style = !system && item_flags >= 0 ? item_style(item_flags) : ItemStyle{"", 0};
-    const auto lines = wrap(style.label + std::string(text));
-    if (!lines[0].empty()) queue.push_back({lines, style.color});
+    if (queue.size() == limit) return false;
+    auto lines = wrap(text);
+    if (lines[0].empty()) return false;
+    queue.push_back({std::move(lines)});
+    return true;
 }
 
 bool install_overlay(const Game& game, std::string& reason) {

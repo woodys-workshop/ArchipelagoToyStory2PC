@@ -3,17 +3,23 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ap {
 struct Game;
 struct World;
 
 enum class OverlayCategory { sent, received, system };
+enum class HudColor { stock, white, red, lime, cyan, magenta, green, orange, grey };
+struct HudSpan { std::string text; HudColor color = HudColor::stock; };
+using HudLine = std::vector<HudSpan>;
+HudColor item_color(int flags);
 
 // Stage the gameplay sprite-flush hook on the game thread during install_frames.
 bool install_overlay(const Game& game, std::string& reason);
 
 // Call with world_mutex held. Select cycles the profile's item feed and clears old items.
+int feed_mode(const World& state);
 void cycle_item_feed(World& state);
 
 // Snapshot before waiting for item names or a journal write. Compare before queuing a delayed item.
@@ -22,5 +28,6 @@ std::uint64_t item_feed_revision();
 
 // Call with world_mutex held. System notices bypass item filtering.
 void queue_overlay(const World& state, OverlayCategory category, std::string_view text);
-void queue_overlay(const World& state, OverlayCategory category, std::string_view text, int item_flags);
+// Returns true if the entry was queued.
+bool queue_overlay(const World& state, OverlayCategory category, const HudLine& text);
 }

@@ -499,12 +499,14 @@ void reward_names(Game& game) {
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
     w.command_room = std::make_shared<CommandRoom>();
-    w.command_room->aliases[8] = "Star Conductor (MusicPeer)";
     const std::string owner = "star conductor \x8fmusicpeer\x90 is ^";
     const std::string item = "stop at the affected part and melt quickly - madness udine quarter";
     w.npc_rewards[40] = {item, 8, false};
     part = 1;
     talk(game, w, 31);
+    assert(last_text.find("player 8 is ^" + item + "^.") != last_text.npos);
+    w.command_room->aliases[8] = "Star Conductor (MusicPeer)";
+    frame(game, w);
     assert(last_text.find(owner + item + "^.") != last_text.npos);
     assert(last_text.find("^mission star^.") != last_text.npos);
     w.outgoing.clear();
