@@ -309,8 +309,10 @@ ReceiptResult receive_items(World& state, std::size_t index, const std::vector<R
     }
 }
 
+void close_profile() { writer.reset(); }
+
 bool initialize_profile(const Config& config, World& state, bool checked_on_connect, std::string& reason) {
-    writer.reset();
+    close_profile();
     reason.clear();
     try {
         auto room = room_record(config, state);

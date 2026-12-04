@@ -3,16 +3,26 @@
 #include "../src/moves.hpp"
 #include "../src/overlay.hpp"
 #include "../src/skip_videos.hpp"
+#include "../src/state.hpp"
 #include "../src/websocket.hpp"
 #include <cassert>
 #include <fstream>
+#include <functional>
+#include <future>
 
 namespace ap::net {
 struct RecordingSocket {
+    static inline std::function<void(RecordingSocket&)> open;
+    std::function<std::string()> read;
+    std::function<void()> write;
     explicit RecordingSocket(const Endpoint&) {}
+    RecordingSocket(const Endpoint&, const std::shared_ptr<ConnectionPermission>&) { open(*this); }
     Json sent = Json::array();
-    void send(std::string text) { sent.push_back(Json::parse(text)); }
-    std::optional<std::string> receive(std::chrono::milliseconds) { std::abort(); }
+    void send(std::string text) {
+        if (write) write();
+        sent.push_back(Json::parse(text));
+    }
+    std::optional<std::string> receive(std::chrono::milliseconds) { return read(); }
 };
 }
 
@@ -22,7 +32,17 @@ struct Notice { OverlayCategory category; HudLine spans; };
 std::vector<Notice> notices;
 size_t refused = 0;
 std::string last_log;
-void log(std::string_view line) { last_log = line; }
+std::function<void(std::string_view)> on_log;
+std::function<void(const World&)> journal_written;
+bool persist_profile(const Config& config, const World& state, std::string& reason) {
+    if (!ap::persist_profile(config, state, reason)) return false;
+    if (journal_written) journal_written(state);
+    return true;
+}
+void log(std::string_view line) {
+    last_log = line;
+    if (on_log) on_log(line);
+}
 bool overlay(const World&, OverlayCategory category, const HudLine& spans) {
     if (notices.size() == 20) {
         ++refused;
@@ -33,6 +53,7 @@ bool overlay(const World&, OverlayCategory category, const HudLine& spans) {
 }
 }
 #define log recording::log
+#define persist_profile recording::persist_profile
 #define queue_overlay recording::overlay
 #define skip_videos offline_videos
 #define WebSocket RecordingSocket
@@ -41,9 +62,185 @@ bool overlay(const World&, OverlayCategory category, const HudLine& spans) {
 #undef skip_videos
 #undef queue_overlay
 #undef log
+#undef persist_profile
 
 namespace {
 using namespace ap;
+using namespace std::chrono_literals;
+
+void accept_upgrade(SOCKET peer, const std::string& request) {
+    constexpr std::string_view header = "Sec-WebSocket-Key: ";
+    const auto pos = request.find(header);
+    assert(pos != request.npos);
+    const auto begin = pos + header.size();
+    const auto key = request.substr(begin, request.find("\r\n", begin) - begin) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    BYTE hash[20];
+    DWORD size = sizeof(hash);
+    assert(CryptHashCertificate2(BCRYPT_SHA1_ALGORITHM, 0, nullptr, reinterpret_cast<const BYTE*>(key.data()),
+                                static_cast<DWORD>(key.size()), hash, &size));
+    char accept[29];
+    DWORD length = sizeof(accept);
+    assert(CryptBinaryToStringA(hash, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, accept, &length));
+    const std::string response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                 "Connection: Upgrade\r\nSec-WebSocket-Accept: " + std::string(accept) + "\r\n\r\n";
+    assert(send(peer, response.data(), static_cast<int>(response.size()), 0) == static_cast<int>(response.size()));
+}
+
+void blocked_room_socket(bool upgrade) {
+    auto curl = net::open_curl(false); // Initialize Winsock.
+    auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const int window = 4096;
+    assert(setsockopt(listener, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&window), sizeof(window)) == 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int size = sizeof(address);
+    assert(bind(listener, reinterpret_cast<sockaddr*>(&address), size) == 0 && listen(listener, 1) == 0);
+    assert(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+    const auto endpoint = net::endpoint("127.0.0.1:" + std::to_string(ntohs(address.sin_port)));
+    set_connection_allowed(true);
+    const auto visit = connection_permission;
+    std::atomic_uint sent = 0;
+    auto client = std::async(std::launch::async, [&] {
+        try {
+            net::WebSocket connection(endpoint, visit);
+            for (;;) {
+                connection.send(std::string(8192, 'x'));
+                ++sent;
+            }
+        } catch (const net::TransportError&) { return; }
+    });
+    WSAPOLLFD ready{listener, POLLRDNORM, 0};
+    assert(WSAPoll(&ready, 1, 3000) == 1);
+    auto peer = accept(listener, nullptr, nullptr);
+    const DWORD timeout = 3000;
+    assert(setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0);
+    char bytes[512];
+    std::string request;
+    while (request.find("\r\n\r\n") == request.npos) {
+        const int read = recv(peer, bytes, sizeof(bytes), 0);
+        assert(read > 0);
+        request.append(bytes, read);
+    }
+    assert(request.find("GET / HTTP/1.1") == 0);
+    if (upgrade) {
+        accept_upgrade(peer, request);
+        assert(recv(peer, bytes, sizeof(bytes), MSG_PEEK) > 0); // The server leaves the frame unread.
+        const auto deadline = Clock::now() + 3s;
+        unsigned previous;
+        do {
+            previous = sent;
+            assert(Clock::now() < deadline && client.wait_for(150ms) == std::future_status::timeout);
+        } while (sent != previous);
+    }
+    const auto deadline = Clock::now() + 1s;
+    set_connection_allowed(false);
+    set_connection_allowed(true);
+    assert(Clock::now() < deadline && client.wait_until(deadline) == std::future_status::ready);
+    client.get();
+    closesocket(peer);
+
+    // Drive the old visit's socket-open callback without a progress callback between DNS and connect.
+    assert(curl_easy_setopt(curl.get(), CURLOPT_URL, endpoint.url.c_str()) == CURLE_OK);
+    assert(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 1L) == CURLE_OK);
+    assert(curl_easy_setopt(curl.get(), CURLOPT_OPENSOCKETDATA, visit.get()) == CURLE_OK);
+    assert(curl_easy_setopt(curl.get(), CURLOPT_OPENSOCKETFUNCTION, net::ConnectionPermission::open_socket) == CURLE_OK);
+    assert(curl_easy_perform(curl.get()) == CURLE_COULDNT_CONNECT && WSAPoll(&ready, 1, 0) == 0);
+    set_connection_allowed(false);
+    closesocket(listener);
+}
+
+constexpr char refusal[] = R"([{"cmd":"ConnectionRefused","errors":["current visit"]}])";
+
+void canceled_handshakes(const Config& config) {
+    const auto room_info = Json::array({{{"cmd", "RoomInfo"}, {"games", {game}}, {"datapackage_checksums", {{game, checksum}}},
+                                        {"seed_name", "test"}, {"password", false}}}).dump();
+    std::promise<void> opening, finish_open, open_done, sending, finish_send, reading, finish_read;
+    auto first_open = opening.get_future();
+    std::atomic_int attempts = 0;
+    net::RecordingSocket::open = [&](net::RecordingSocket& socket) {
+        switch (++attempts) {
+        case 1:
+            opening.set_value();
+            finish_open.get_future().wait();
+            open_done.set_value_at_thread_exit();
+            socket.read = []() -> std::string { std::abort(); };
+            break;
+        case 2:
+            socket.read = [&] { return room_info; };
+            socket.write = [&] {
+                sending.set_value();
+                assert(finish_send.get_future().wait_for(3s) == std::future_status::ready);
+                throw std::runtime_error("stale handshake error");
+            };
+            break;
+        case 3:
+            socket.read = [&] {
+                reading.set_value();
+                finish_read.get_future().wait();
+                return room_info;
+            };
+            socket.write = [] { std::abort(); }; // No GetDataPackage from a stale RoomInfo.
+            break;
+        case 4: socket.read = [] { return refusal; }; break;
+        default: std::abort();
+        }
+    };
+    auto worker = std::async(std::launch::async, [&] { run_network(config); });
+    assert(first_open.wait_for(150ms) == std::future_status::timeout);
+    set_connection_allowed(true);
+    assert(first_open.wait_for(2s) == std::future_status::ready);
+    set_connection_allowed(false);
+    set_connection_allowed(true);
+    assert(sending.get_future().wait_for(2s) == std::future_status::ready); // First upgrade is still blocked.
+    finish_open.set_value();
+    open_done.get_future().get();
+    set_connection_allowed(false);
+    set_connection_allowed(true);
+    finish_send.set_value(); // An error already in flight belongs to the canceled visit.
+    assert(reading.get_future().wait_for(2s) == std::future_status::ready);
+    set_connection_allowed(false);
+    set_connection_allowed(true);
+    finish_read.set_value();
+    assert(worker.wait_for(2s) == std::future_status::ready);
+    worker.get();
+    assert(attempts == 4 && recording::last_log == "Archipelago stopped: AP connection refused: current visit");
+    set_connection_allowed(false);
+    net::RecordingSocket::open = {};
+}
+
+void canceled_backoff(const Config& config) {
+    std::promise<void> first_retry, finish_log, long_retry;
+    std::atomic_int attempts = 0;
+    net::RecordingSocket::open = [&](net::RecordingSocket& socket) {
+        if (++attempts < 4) throw net::TransportError("Test retry");
+        socket.read = [] { return refusal; };
+    };
+    recording::on_log = [&](std::string_view line) {
+        if (attempts == 1 && line == "Test retry. Reconnecting in 1s.") {
+            first_retry.set_value();
+            assert(finish_log.get_future().wait_for(5s) == std::future_status::ready);
+        }
+        if (line == "Test retry. Reconnecting in 2s.") long_retry.set_value();
+    };
+    set_connection_allowed(true);
+    auto worker = std::async(std::launch::async, [&] { run_network(config); });
+    assert(first_retry.get_future().wait_for(2s) == std::future_status::ready);
+    set_connection_allowed(false);
+    finish_log.set_value();
+    assert(worker.wait_for(1200ms) == std::future_status::timeout && attempts == 1);
+    set_connection_allowed(true);
+    assert(long_retry.get_future().wait_for(3s) == std::future_status::ready);
+    const auto deadline = Clock::now() + 1s;
+    set_connection_allowed(false);
+    set_connection_allowed(true);
+    assert(worker.wait_until(deadline) == std::future_status::ready);
+    worker.get();
+    assert(attempts == 4 && recording::last_log == "Archipelago stopped: AP connection refused: current visit");
+    set_connection_allowed(false);
+    recording::on_log = {};
+    net::RecordingSocket::open = {};
+}
 
 void expect_notice(OverlayCategory category, const HudLine& spans) {
     assert(recording::notices.size() == 1);
@@ -62,6 +259,7 @@ void sent_text() {
     net::RecordingSocket socket({});
     Room room{config, socket, client_id};
     room.live = true;
+    world.online = true;
     room.staged.slot = 1;
     room.games = {{1, game}, {2, "Other Game"}};
     room.players = {{1, "Buzz"}, {2, "[red]Buzz"}};
@@ -176,9 +374,79 @@ void gap() {
     assert(room.staged.count("1 Life") == 3 && socket.sent.size() == 1);
 }
 
+void canceled_activation(const Config& config, bool reconnect) {
+    const std::string client_id = "test";
+    net::RecordingSocket socket({});
+    Room first{config, socket, client_id}, login{config, socket, client_id};
+    first.staged.seed = reconnect ? "reconnect" : "first login";
+    first.staged.team = 0;
+    first.staged.slot = 1;
+    first.staged.active_ids = {1, 2};
+    first.staged.items = {{"1 Life", 3}};
+    login.staged = first.staged;
+    login.marker = first.marker = std::string(32, 'a');
+    login.staged.checked_ids.insert(1);
+    login.received_items({{"index", 0}, {"items", {{{"item", 3}, {"location", -1}, {"player", 0}, {"flags", 0}}}}});
+
+    set_connection_allowed(true);
+    const auto visit = connection_permission;
+    std::promise<void> written, resume;
+    std::thread worker([&] {
+        if (reconnect) {
+            first.activate(*visit);
+            {
+                std::lock_guard lock(world_mutex);
+                world.check(1);
+                disconnected();
+            }
+            checkpoint(config);
+        }
+        std::filesystem::path directory;
+        recording::journal_written = [&](const World& state) {
+            directory = profile_directory(config, state);
+            const auto journal = Json::parse(std::ifstream(directory / "journal.json"));
+            assert(journal.at("room").at("room_id") == login.marker && journal.at("checked") == Json::array({1}));
+            written.set_value();
+            assert(resume.get_future().wait_for(5s) == std::future_status::ready);
+        };
+        recording::last_log.clear();
+        try { login.activate(*visit); std::abort(); }
+        catch (const net::TransportError&) {}
+        recording::journal_written = {};
+        assert(!login.live && !world.online && world.ready == reconnect && recording::last_log.empty() && socket.sent.empty());
+        checkpoint(config);
+        if (reconnect) {
+            const auto& saved = committed_progress();
+            assert(world.command_room == first.command_room && world.pending_ids == std::set<Id>{2});
+            assert(saved.checked == std::set<Id>{1} && saved.pending == std::set<Id>{2} && saved.items == login.staged.receipts);
+        } else {
+            assert(world.slot < 0 && world.local.empty() && !world.command_room);
+            assert(std::ifstream(directory / "writer.lock").get() == '1');
+        }
+        Room retry{config, socket, client_id};
+        retry.staged = login.staged;
+        retry.marker = login.marker;
+        retry.activate(*connection_permission);
+        assert(retry.live && world.online && world.command_room == retry.command_room && world.receipts == login.staged.receipts);
+    });
+    assert(written.get_future().wait_for(5s) == std::future_status::ready);
+    set_connection_allowed(false);
+    set_connection_allowed(true); // A new title visit before the old worker returns from the write.
+    {
+        std::lock_guard lock(world_mutex);
+        assert(!world.online && world.ready == reconnect && !visit->allowed);
+        if (reconnect) world.check(2);
+    }
+    resume.set_value();
+    worker.join();
+    set_connection_allowed(false);
+    world = {};
+}
+
 void handshake(const Config& config, const Json& options) {
+    set_connection_allowed(true);
     const std::string client_id = "test", marker(32, '1');
-    constexpr Id race = 1966212167, life = 1966211133;
+    constexpr Id race = 1966212167, hidden = 1966212168, life = 1966211133;
     const Json reward{{"item", life}, {"location", race}, {"player", 1}, {"flags", 0}};
     const Json gift{{"item", life}, {"location", -1}, {"player", 0}, {"flags", 0}};
     net::RecordingSocket socket({});
@@ -187,19 +455,19 @@ void handshake(const Config& config, const Json& options) {
                      {"seed_name", options.at("seed_name")}, {"password", false}});
         room.catalog = true;
         room.staged.items = {{"1 Life", life}};
-        room.staged.locations = {{"Andy's House - Race Token", race}};
+        room.staged.locations = {{"Andy's House - Race Token", race}, {"Andy's House - Hidden Token", hidden}};
         const Json player{{"team", 0}, {"slot", 1}, {"name", config.player}, {"alias", config.player}};
         const Json slot{{"game", game}, {"name", config.player}, {"type", 1}};
         room.packet({{"cmd", "Connected"}, {"team", 0}, {"slot", 1}, {"players", {player}}, {"slot_info", {{"1", slot}}},
                      {"slot_data", options}, {"checked_locations", checked ? Json::array({race}) : Json::array()},
-                     {"missing_locations", checked ? Json::array() : Json::array({race})}});
+                     {"missing_locations", checked ? Json::array({hidden}) : Json::array({race, hidden})}});
     };
     auto activate = [&](Room& room) {
         Json keys = Json::object();
         for (const auto& key : socket.sent.back().at(1).at("keys")) keys[key.get<std::string>()] = nullptr;
         keys.at(room.marker_key) = marker;
         room.packet({{"cmd", "Retrieved"}, {"keys", keys}});
-        room.activate();
+        room.activate(*connection_permission);
         assert(world.online && world.ready && world.checked_ids == std::set<Id>{race});
     };
     auto claims = [] { return committed_progress().local.at(move_effects::journal).at("1 Life").get<int>(); };
@@ -211,18 +479,38 @@ void handshake(const Config& config, const Json& options) {
     activate(first);
     assert(world.count("1 Life") == 1 && claims() == 0);
 
-    disconnected("Test disconnect", false);
-    world.local.at(move_effects::journal).at("1 Life") = 1;
+    {
+        std::lock_guard lock(world_mutex);
+        disconnected(); // A started AP game can earn more checks during a transport outage.
+        world.check(hidden);
+        world.local.at(move_effects::journal).at("1 Life") = 1;
+    }
     checkpoint(config);
-    assert(world.ready && !world.online && claims() == 1);
+    assert(world.ready && !world.online && claims() == 1 && committed_progress().pending.count(hidden));
 
     Room reconnect{config, socket, client_id};
     connect(reconnect, true);
     const Json full{{"cmd", "ReceivedItems"}, {"index", 0}, {"items", {reward, gift}}};
     reconnect.packet(full);
     activate(reconnect);
+    assert(world.pending_ids.count(hidden) && committed_progress().pending.count(hidden));
     reconnect.packet(full);
     assert(world.count("1 Life") == 2 && claims() == 1); // The gift arrived offline. Only its effect is pending.
+
+    const auto first_visit = connection_permission;
+    set_connection_allowed(false); // Login completed before the title showed Start AP.
+    assert(!world.online && world.ready && world.slot == 1);
+    set_connection_allowed(true);
+    assert(!world.online);
+    try { first.activate(*first_visit); std::abort(); }
+    catch (const net::TransportError&) {}
+    assert(!world.online);
+    Room changed{config, socket, client_id};
+    connect(changed, true);
+    changed.marker = std::string(32, '2');
+    try { changed.activate(*connection_permission); std::abort(); }
+    catch (const std::runtime_error& e) { assert(std::string_view(e.what()).find("Room identity marker changed") == 0); }
+    assert(!world.online);
 
     world = {};
     Config peer = config;
@@ -247,6 +535,26 @@ void handshake(const Config& config, const Json& options) {
     assert(recording::notices.size() == 20 && recording::refused == 1);
     assert(recording::notices[0].spans.back().text == "Player 2" && recording::notices[1].spans.back().text == "Server");
     assert(world.count("1 Life") == 33 && world.receipts.size() == 33 && committed_progress().items == world.receipts);
+
+    // An offline checkpoint fails while the detached connector is still opening the socket.
+    const auto visit = connection_permission;
+    std::promise<void> stopped, closed;
+    net::RecordingSocket::open = [&](net::RecordingSocket&) {
+        {
+            std::lock_guard lock(world_mutex);
+            disconnected();
+            world.check(hidden);
+        }
+        assert(stopped.get_future().wait_for(5s) == std::future_status::ready);
+        assert(!visit->allowed);
+        closed.set_value_at_thread_exit();
+    };
+    assert(std::filesystem::create_directory(profile_directory(peer, world) / "journal.tmp"));
+    run_network(peer);
+    assert(!connection_permission && !world.ready && !world.online && world.pending_ids.count(hidden));
+    stopped.set_value();
+    closed.get_future().get();
+    net::RecordingSocket::open = {};
 }
 }
 
@@ -258,8 +566,15 @@ int main() {
     const auto options = Json::parse(std::ifstream(fixture)).at("solo");
     Config config;
     config.player = "BuzzPC";
+    config.server = "localhost";
+    blocked_room_socket(false);
+    blocked_room_socket(true);
+    canceled_handshakes(config);
+    canceled_backoff(config);
     config.directory = std::filesystem::temp_directory_path() / ("ts2-handshake-" + random_id());
     assert(std::filesystem::create_directory(config.directory));
+    canceled_activation(config, false);
+    canceled_activation(config, true);
     std::thread([&] { handshake(config, options); }).join(); // Release the profile's writer lock.
     std::filesystem::remove_all(config.directory);
 }

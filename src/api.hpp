@@ -104,6 +104,10 @@ inline bool refuse(std::string& reason, std::string message) {
     return false;
 }
 void run_network(const Config& config);
+// Game thread, outside world_mutex. A new Start AP offer requires both world.online and world.ready.
+void set_connection_allowed(bool allowed);
+// With world_mutex held. Revoke the current visit and preserve the profile's pending progress.
+void suspend_connection();
 
 struct Game {
     std::uintptr_t address(std::string_view name) const;

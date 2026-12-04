@@ -5,10 +5,13 @@
 #include <string>
 
 namespace ap {
-// Only during install_frames on the game thread. Stages one verified E8 rel32 call.
-// All feature installers finish before any operand is changed. Duplicate sites are refused.
+// Stage one verified E8 rel32 call on the game thread. Duplicate sites are refused.
 bool register_game_call(std::uintptr_t site, std::uintptr_t original,
                         std::uintptr_t replacement, std::string& reason);
+
+std::uintptr_t original_game_callee(std::uintptr_t site, std::uint8_t* args = nullptr, std::size_t args_size = 0);
+enum class GameHooks { none, profile_menu, gameplay };
+bool set_game_hooks(GameHooks wanted, std::string& reason);
 
 // Replace code bytes and restore the page protection. False if the page cannot be made writable.
 bool write_code(std::uintptr_t site, const void* bytes, std::size_t size);

@@ -1,4 +1,8 @@
+#ifndef _WIN32
+#define __cdecl
+#endif
 #include "../src/progress.cpp"
+#include "../src/save_binding.cpp"
 #include "../src/state.hpp"
 
 #include <cassert>
@@ -8,7 +12,13 @@ namespace ap {
 namespace {
 Game game{"us"};
 std::uint16_t buttons;
-int save_loaded;
+int save_loaded, next_screen, attract_timer = -1, cursor, live_progress, resets;
+Record save_record, profile_record;
+auto& saved_card = save_record[0x139];
+bool hooks = true, allowed;
+GameHooks installed;
+enum class FileChoice { save, failed_open, short_read, load };
+FileChoice file_choice;
 std::vector<std::string> lines;
 int prefix_x;
 constexpr std::uint16_t jump = 0x4000, right = 0x20;
@@ -57,6 +67,26 @@ void capture(const char* text, int y, int x) {
 }
 
 void title_menu() {
+    hooks = false;
+    record = &save_record;
+    native_init = [](void* p) { assert(p == record); saved_card = 0; };
+    native_read = [](void* p, std::size_t size, std::size_t count, GameFile*) {
+        assert(size == 1 && count == profile_record.size());
+        if (file_choice == FileChoice::short_read) --count;
+        std::memcpy(p, profile_record.data(), count);
+        return count;
+    };
+    native_menu = [](int mode) {
+        assert(mode == 0 && hooks);
+        if (file_choice == FileChoice::save) {
+            assert(!saved_card && live_progress == 123); // Only the clean record could be written to an AP slot.
+            return 0;
+        }
+        if (file_choice != FileChoice::failed_open) read_slot(record, 1, record->size(), nullptr);
+        return 1; // The native menu accepts a named slot even if opening or reading it failed.
+    };
+    native_start_text = "start game";
+    native_title_render = [] {};
     native_menu_text = [](int y, const char* text, int alpha) {
         assert(y == 120 && alpha == 128);
         lines.emplace_back(text);
@@ -70,17 +100,109 @@ void title_menu() {
         title_entry(120, native, 128);
         assert((lines == std::vector<std::string>{first, footer}));
     };
-    world.ready = true;
-    check("start game", "start ap", "v " TS2AP_VERSION);
+    const auto footer = "v " TS2AP_VERSION;
+    world.ready = world.online = false;
+    press_jump_frame();
+    assert(allowed && !hooks);
+    next_screen = 1; // Press Jump timed out without drawing the first row.
+    press_jump_frame();
+    assert(!allowed && !hooks);
+    next_screen = 0;
+    check("start game", "start game", footer);
+    world.ready = world.online = true;
+    next_screen = 2; // Authentication completed between the displayed label and Jump.
+    check("start game", "start game", footer);
+    check("start game", "start game", footer);
+    assert(!allowed && !hooks && !resets && next_screen == 2);
+
+    next_screen = 0;
     save_loaded = 1;
-    check("continue game", "continue game", "v " TS2AP_VERSION);
+    cursor = 6;
+    saved_card = live_progress = 123;
+    world.online = false;
+    check("continue game", "continue game", footer);
+    assert(allowed && !hooks);
+    next_screen = 4; // A personal Load Game keeps its slots even if login completes during the fade.
+    world.online = true;
+    check("continue game", "continue game", footer);
+    assert(!allowed && !hooks);
+    next_screen = 0;
+    check("continue game", "start ap", footer);
+    next_screen = 3;
+    check("continue game", "start ap", footer);
+    assert(!allowed && !hooks);
+    for (auto failed : {FileChoice::save, FileChoice::failed_open, FileChoice::short_read}) {
+        next_screen = 0;
+        check("continue game", "start ap", footer);
+        next_screen = 4;
+        check("continue game", "start ap", footer);
+        assert(!allowed && hooks && installed == GameHooks::profile_menu);
+        file_choice = failed;
+        assert(!load_profile(0) && !hooks && !claimed);
+        assert(save_loaded && cursor == 6 && saved_card == 123 && live_progress == 123 && !resets);
+    }
+
+    next_screen = 0;
+    check("continue game", "start ap", footer);
+    next_screen = 2;
+    check("continue game", "start ap", footer);
+    check("start game", "start ap", footer);
+    assert(allowed && hooks && claimed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 1);
+    save_loaded = 1;
+    cursor = 6;
+    saved_card = live_progress = 42;
+    next_screen = 0;
+    world.online = false;
+    check("continue game", "continue game", footer);
+    next_screen = 2;
+    check("continue game", "continue game", footer);
+    assert(allowed && hooks && live_progress == 42 && resets == 1);
+
+    world.ready = false; // Terminal refusal of a claimed profile.
+    next_screen = 0;
+    check("continue game", "start game", footer);
+    assert(!hooks && !claimed && !allowed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 2);
+    next_screen = 4;
+    check("start game", "start game", footer);
+    assert(next_screen == 4 && !hooks && resets == 2);
+
+    next_screen = 0;
+    stopped = false;
     game.bad_ini = true;
-    save_loaded = 0;
     check("start game", "start game", "bad ini");
     game.region = "russian";
     check("native", "native", "oxibka ini");
     game.bad_ini = false;
+    world.ready = world.online = true;
     check("native", "rsaqs ap", "c " TS2AP_VERSION);
+    next_screen = 4;
+    check("native", "rsaqs ap", "c " TS2AP_VERSION);
+    world.online = false;
+    file_choice = FileChoice::load;
+    profile_record[0x139] = 70;
+    assert(load_profile(0) && !allowed && hooks && claimed && installed == GameHooks::gameplay);
+    live_progress = saved_card; // ShowSaveScreen reloads the record after the file menu.
+    save_loaded = 1;
+    next_screen = 0;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    assert(allowed);
+    next_screen = 4;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    assert(load_profile(0) && allowed);
+    next_screen = 0;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    next_screen = 2;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    assert(live_progress == 70 && resets == 2);
+
+    next_screen = 0;
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    next_screen = 5; // Movie Viewer reads the live save record.
+    check("native continue", "native continue", "c " TS2AP_VERSION);
+    world.ready = false;
+    native_start_text = "native start";
+    check("native continue", "native start", "c " TS2AP_VERSION);
+    assert(next_screen == 5 && !hooks && !claimed && !save_loaded && !saved_card && !live_progress && resets == 3);
 }
 
 void sample(int card, std::uint16_t pressed = 0) {
@@ -184,9 +306,20 @@ void one_token_linear_final() {
 std::uintptr_t Game::address(std::string_view name) const {
     if (name == "InputManager::g_curButtonsPressed") return reinterpret_cast<std::uintptr_t>(&buttons);
     if (name == "Toy2::g_saveLoaded") return reinterpret_cast<std::uintptr_t>(&save_loaded);
+    if (name == "Toy2::MainMenu::g_nextScreen") return reinterpret_cast<std::uintptr_t>(&next_screen);
+    if (name == "Toy2::g_attractModeTimer") return reinterpret_cast<std::uintptr_t>(&attract_timer);
+    if (name == "Toy2::LevelSelect::g_levelSelectCursor") return reinterpret_cast<std::uintptr_t>(&cursor);
+    if (name == "SaveManager::g_save0Data") return reinterpret_cast<std::uintptr_t>(record);
+    if (name == "SaveManager::InitProgressData") return reinterpret_cast<std::uintptr_t>(native_init);
+    if (name == "SaveManager::LoadProgressData") return reinterpret_cast<std::uintptr_t>(+[](void* p) {
+        assert(p == record); live_progress = saved_card; ++resets;
+    });
     throw std::logic_error(std::string(name));
 }
-bool save_binding_ready() { return true; }
+bool save_binding_ready() { return hooks; }
+bool set_game_hooks(GameHooks wanted, std::string&) { installed = wanted; hooks = wanted != GameHooks::none; return true; }
+void set_connection_allowed(bool enabled) { allowed = enabled; }
+std::uintptr_t original_game_callee(std::uintptr_t, std::uint8_t*, std::size_t) { std::abort(); }
 int Game::file() const { return 16; }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }
 void moves_committed(const World&) { std::abort(); }

@@ -108,6 +108,12 @@ class Original:
         require(u32(data, 8) == u32(data, 18) == self.symbols["SaveManager::g_save0Data"], "title save arguments")
         self.record_global("Toy2::g_pastInitialBoot", u32(data, 3), "Run title reset: mov word ptr [pastInitialBoot],di")
         self.record_global("Toy2::g_saveLoaded", u32(data, 38), "Run title reset: mov dword ptr [saveLoaded],ebx")
+        draw = self.symbols["Toy2::MainMenu::Draw"]
+        choice = self.at(draw + 0x112, 10)
+        next_screen = u32(choice, 2)
+        require(choice[:2] == b"\xc7\x05" and u32(choice, 6) == 2 and
+                self.at(draw + 0x349, 5) == b"\xa1" + choice[2:6], f"{self.region}: title choice and return disagree")
+        self.record_global("Toy2::MainMenu::g_nextScreen", next_screen, "MainMenu::Draw first choice store and return value")
 
     def check_records(self):
         camera = self.at(self.symbols["Toy2::LevelSelect::Tick"] + 0x21f, 6)

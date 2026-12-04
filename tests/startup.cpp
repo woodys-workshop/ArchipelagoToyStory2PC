@@ -66,6 +66,83 @@ void trial(ap::Game& game, const char* label, const char* expected, bool dispatc
     }
     std::printf("%s: %s; %llu ms; %u message(s)\n", label, reason.c_str(), GetTickCount64() - start, messages - received);
 }
+
+void call_transaction() {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    const auto page = info.dwPageSize;
+    auto* code = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    check(code != nullptr, "allocate test calls");
+    const auto base = reinterpret_cast<std::uintptr_t>(code);
+    const std::vector<ap::Call> calls{{base + 16, base + 64, base + 128}, {base + page - 3, base + 64, base + 128}};
+    for (const auto& c : calls) {
+        *reinterpret_cast<unsigned char*>(c.site) = 0xe8;
+        const auto delta = c.original - (c.site + 5);
+        std::memcpy(reinterpret_cast<void*>(c.site + 1), &delta, 4);
+    }
+    ap::text_start = base;
+    ap::original_text.assign(code, code + 2 * page);
+    DWORD old;
+    check(VirtualProtect(code, page, PAGE_EXECUTE_READ, &old) && VirtualFree(code + page, page, MEM_DECOMMIT), "protect test pages");
+    std::string reason;
+    check(!ap::change_calls(calls, true, reason), "accepted unavailable page");
+    MEMORY_BASIC_INFORMATION protection{};
+    check(VirtualQuery(code, &protection, sizeof(protection)) && protection.Protect == PAGE_EXECUTE_READ &&
+          std::memcmp(code, ap::original_text.data(), page) == 0, "partial write or changed protection on refusal");
+
+    check(VirtualAlloc(code + page, page, MEM_COMMIT, PAGE_READWRITE) != nullptr, "recommit test page");
+    std::memcpy(code + page, ap::original_text.data() + page, page);
+    check(VirtualProtect(code + page, page, PAGE_READONLY, &old), "protect second test page");
+    check(ap::change_calls(calls, true, reason) && ap::owns_call(calls[0]) && ap::owns_call(calls[1]), "install calls across page boundary");
+    check(VirtualQuery(code + page, &protection, sizeof(protection)) && protection.Protect == PAGE_READONLY, "lost second page protection");
+    const unsigned char jump = 0xe9;
+    check(ap::write_code(calls[1].site, &jump, 1), "replace second call as another mod");
+    check(ap::change_calls(calls, false, reason) && ap::original_call(calls[0]) && code[page - 3] == jump &&
+          ap::operand(code + page - 2) == calls[1].replacement - (calls[1].site + 5), "restored another mod's jump");
+    check(!ap::change_calls(calls, true, reason) && ap::original_call(calls[0]), "partial install on changed second site");
+    check(VirtualFree(code, 0, MEM_RELEASE), "release test pages");
+    ap::original_text.clear();
+    std::puts("Hook transaction: unavailable page, cross-page call, changed site and exact ownership passed.");
+}
+
+void refused_selector() {
+    ap::active_hooks = ap::GameHooks::gameplay;
+    ap::world.ready = false; // Terminal refusal during the fade from Start AP or Continue.
+    check(ap::map_counts(7) == 7 && ap::map_choice(0) == 1, "entered a native level from a refused AP run");
+    check(ap::map_choice(2) == 2, "lost native selector cancellation");
+    ap::active_hooks = ap::GameHooks::none;
+    ap::world.ready = true;
+    check(ap::map_choice(0) == 1, "accepted a selector choice without a bound profile");
+    ap::world.ready = false;
+}
+
+void fatal_menu_callbacks(ap::Game& game) {
+    using namespace ap;
+    const auto& rvas = release->rvas;
+    std::vector<unsigned char> memory(*std::max_element(std::begin(rvas), std::end(rvas)) + 512);
+    base = reinterpret_cast<std::uintptr_t>(memory.data());
+    installed_game = &game;
+    active_hooks = GameHooks::gameplay;
+    native_menu_flush = [] {};
+    game.at<int>("Toy2::g_attractModeTimer") = -1;
+    game.at<int>("Toy2::g_levelFileIndex") = 16;
+    game.at<int[16]>("Toy2::g_levelFileConversion")[0] = 1;
+    // Missing slot options make each callback fail after it has admitted the profile.
+    auto trial = [&](auto callback) {
+        set_connection_allowed(true);
+        world.ready = world.online = true;
+        world.pending_ids = {42};
+        world.outgoing.push_back({{"cmd", "Say"}});
+        callback();
+        check(!world.ready && !world.online && world.outgoing.empty() && world.pending_ids.count(42),
+              "fatal callback did not suspend the room and retain pending checks");
+    };
+    trial([] { check(map_counts(7) == 7, "lost native map count on failure"); });
+    trial([] { check(map_choice(0) == 1, "accepted map choice on failure"); });
+    trial(flush_menu_sprites);
+    active_hooks = GameHooks::none;
+    installed_game = nullptr;
+}
 }
 
 extern "C" __declspec(dllexport) int __cdecl startup_tests() {
@@ -100,5 +177,8 @@ extern "C" __declspec(dllexport) int __cdecl startup_tests() {
     UnregisterClassW(wc.lpszClassName, module);
     check(std::equal(original.begin(), original.end(), text), "host code changed");
     std::printf("%zu host code bytes unchanged\n", original.size());
+    call_transaction();
+    refused_selector();
+    fatal_menu_callbacks(game);
     return 0;
 }

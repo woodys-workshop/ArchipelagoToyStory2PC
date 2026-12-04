@@ -130,6 +130,8 @@ Update before;
 Game* map_game;
 void (*native_end_of_card)();
 void (*native_menu_text)(int, const char*, int);
+void (*native_title_render)();
+const char* native_start_text;
 void (*draw_text)(const char*, int, int);
 void (*draw_bitmap_text)(const char*, int, int, std::uint8_t, std::uint8_t, std::uint8_t, int);
 bool denied_jump;
@@ -222,32 +224,140 @@ __attribute__((noinline)) void end_of_card() {
     display_card(*reinterpret_cast<const int*>(stack + 0x14), *reinterpret_cast<int*>(stack + 0x44));
 }
 
-// The title menu's first entry: "start game", or "continue game" while a game is loaded.
+bool title_active, leaving_title, claimed, stopped, show_start_ap;
+
+void reset_progress() {
+    auto* save = reinterpret_cast<void*>(map_game->address("SaveManager::g_save0Data"));
+    using Progress = void (*)(void*);
+    reinterpret_cast<Progress>(map_game->address("SaveManager::InitProgressData"))(save);
+    reinterpret_cast<Progress>(map_game->address("SaveManager::LoadProgressData"))(save);
+    map_game->at<int>("Toy2::LevelSelect::g_levelSelectCursor") = 0;
+    map_game->at<int>("Toy2::g_saveLoaded") = 0;
+}
+
+void refuse_hooks(const std::string& reason) {
+    stopped = true;
+    set_title_active(false);
+    log("Archipelago gameplay hooks refused: " + reason);
+}
+
+bool gameplay_hooks(GameHooks wanted) {
+    std::string reason;
+    if (set_game_hooks(wanted, reason)) return true;
+    refuse_hooks(reason);
+    return false;
+}
+
+int load_profile(int mode) {
+    std::string reason;
+    const bool loaded = run_profile_menu(mode, claimed, reason);
+    if (!reason.empty()) refuse_hooks(reason);
+    if (!claimed) {
+        if (loaded) {
+            map_game->at<int>("Toy2::LevelSelect::g_levelSelectCursor") = 0;
+            claimed = true;
+        } else gameplay_hooks(GameHooks::none);
+    }
+    return loaded;
+}
+
+void press_jump_frame() {
+    native_title_render();
+    const int next = map_game->at<int>("Toy2::MainMenu::g_nextScreen");
+    const bool real = map_game->at<int>("Toy2::g_attractModeTimer") < 0;
+    if (real && (!next || next == 2)) {
+        set_title_active(true);
+        poll_commands();
+    } else if (!claimed) set_title_active(false);
+}
+
+void title_choice(int& next, const char*& text) {
+    bool ready, online;
+    {
+        std::lock_guard lock(world_mutex);
+        ready = world.ready;
+        online = world.online;
+    }
+    const bool loaded = map_game->at<int>("Toy2::g_saveLoaded") != 0;
+    if (claimed && !ready) {
+        stopped = true;
+        claimed = show_start_ap = false;
+        if (loaded) {
+            reset_progress();
+            text = native_start_text; // Draw already selected Continue for this frame.
+        }
+        gameplay_hooks(GameHooks::none);
+        set_title_active(false);
+        if (next == 2 || next == 4) next = 1; // The selected AP game or file menu lost its profile.
+    }
+    if (!next) {
+        leaving_title = false;
+        set_title_active(true);
+        poll_commands();
+        show_start_ap = !map_game->bad_ini && !stopped && ready && (claimed ? !loaded : online);
+        return;
+    }
+    if (leaving_title) return;
+    leaving_title = true;
+    // Draw sets next before drawing this frame. Use the label the player saw before pressing Jump.
+    if (!claimed && (next == 2 || next == 4)) {
+        if (show_start_ap) {
+            if (!ready || !gameplay_hooks(next == 2 ? GameHooks::gameplay : GameHooks::profile_menu)) next = 1;
+            else if (next == 2) {
+                reset_progress();
+                claimed = true;
+            }
+        } else if (save_binding_ready() && !gameplay_hooks(GameHooks::none)) next = 1;
+    }
+    if (!claimed) set_title_active(false);
+}
+
 void title_entry(int y, const char* text, int alpha) {
+    if (map_game->at<int>("Toy2::g_attractModeTimer") >= 0) {
+        if (!claimed) set_title_active(false);
+        native_menu_text(y, text, alpha);
+        return;
+    }
+    title_choice(map_game->at<int>("Toy2::MainMenu::g_nextScreen"), text);
     const bool russian = map_game->region == "russian";
     const char* footer = russian ? "c " TS2AP_VERSION : "v " TS2AP_VERSION; // The Russian font renders 'c' as 'В'.
-    if (map_game->bad_ini) {
-        footer = russian ? "oxibka ini" : "bad ini"; // Ошибка ИНИ
-        poll_commands();
-    } else {
-        std::lock_guard lock(world_mutex);
-        if (world.ready && save_binding_ready() && !map_game->at<int>("Toy2::g_saveLoaded")) text = russian ? "rsaqs ap" : "start ap"; // Старт АП
-    }
+    if (map_game->bad_ini) footer = russian ? "oxibka ini" : "bad ini"; // Ошибка ИНИ
+    if (show_start_ap) text = russian ? "rsaqs ap" : "start ap"; // Старт АП
     native_menu_text(y, text, alpha);
     draw_text(footer, 232, 160);
 }
 
 } // namespace
 
+void set_title_active(bool active) {
+    if (title_active == active) return;
+    title_active = active;
+    if (!map_game->bad_ini) set_connection_allowed(active && !stopped);
+    if (!active) close_commands();
+}
+
 bool install_title_display(Game& game, std::string& reason) {
     draw_text = reinterpret_cast<decltype(draw_text)>(game.address("Renderer::Sprite::DrawWhiteText"));
     map_game = &game;
     // Renderer::DrawMainMenuText is unnamed in several symbol tables. Resolve it from the title menu's call for its first entry.
     const auto entry = game.address("Toy2::MainMenu::Draw") + 0x28d;
-    std::int32_t distance;
-    std::memcpy(&distance, reinterpret_cast<const void*>(entry + 1), sizeof(distance));
-    native_menu_text = reinterpret_cast<decltype(native_menu_text)>(entry + 5 + distance);
-    return register_game_call(entry, native_menu_text, title_entry, reason);
+    std::uint8_t args[7];
+    native_menu_text = reinterpret_cast<decltype(native_menu_text)>(original_game_callee(entry, args, sizeof(args)));
+    if (args[0] != 0x68 || args[5] != 0x6a || args[6] != 120) return refuse(reason, "Unrecognized Start Game label");
+    std::uint32_t label;
+    std::memcpy(&label, args + 1, sizeof(label));
+    native_start_text = reinterpret_cast<const char*>(label);
+    native_title_render = reinterpret_cast<decltype(native_title_render)>(game.address("Toy2::MainMenu::RenderMenu"));
+    return register_game_call(entry, native_menu_text, title_entry, reason) &&
+           (game.bad_ini || register_game_call(game.address("Toy2::MainMenu::Tick") + 0x114, native_title_render, press_jump_frame, reason));
+}
+
+bool install_profile_menu(Game& game, std::string& reason) {
+    const auto run = game.address("Toy2::Run");
+    if (original_game_callee(run + 0xfb) != game.address("SaveManager::InitProgressData") ||
+        original_game_callee(run + 0x105) != game.address("SaveManager::LoadProgressData")) return refuse(reason, "Unrecognized native title reset");
+    return install_save_binding(game, reason) &&
+           register_game_call(game.address("Toy2::ShowSaveScreen") + 0x5a, game.address("Toy2::TickSaveMenuMachine"), load_profile, reason);
 }
 
 bool install_progress_display(Game& game, std::string& reason) {
@@ -258,7 +368,7 @@ bool install_progress_display(Game& game, std::string& reason) {
     if (std::memcmp(reinterpret_cast<const void*>(site + 5), tail, sizeof(tail)) != 0) return refuse(reason, "Unrecognized level selector display call");
     draw_bitmap_text = reinterpret_cast<decltype(draw_bitmap_text)>(game.address("Renderer::Sprite::DrawBitmapText"));
     native_end_of_card = reinterpret_cast<decltype(native_end_of_card)>(game.address("Nullsub6"));
-    return register_game_call(site, native_end_of_card, end_of_card, reason) && install_title_display(game, reason);
+    return register_game_call(site, native_end_of_card, end_of_card, reason);
 }
 
 bool level_accessible(const World& state, int file) {

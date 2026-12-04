@@ -32,9 +32,11 @@ void configure_commands(const Config& config);
 #ifdef _WIN32
 void bind_command_key(int key);
 void poll_commands() noexcept;
+void close_commands() noexcept;
 #else
 inline void bind_command_key(int) {}
 inline void poll_commands() noexcept {}
+inline void close_commands() noexcept {}
 #endif
 
 // Abbreviations of the AP catalog's stage names, indexed by PC file: 3 is Slime Time and 6 Bombs Away.

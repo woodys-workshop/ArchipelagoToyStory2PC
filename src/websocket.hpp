@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -124,8 +126,48 @@ inline CurlHandle open_curl(bool secure) {
     return handle;
 }
 
+struct ConnectionPermission {
+    std::atomic_bool allowed{true};
+    std::mutex mutex;
+    fd_set sockets{}; // curl can try several resolved addresses in parallel.
+
+    void check() const {
+        if (!allowed) throw TransportError("Room connection canceled");
+    }
+
+    static curl_socket_t open_socket(void* data, curlsocktype, curl_sockaddr* address) {
+        if (!static_cast<const ConnectionPermission*>(data)->allowed) return CURL_SOCKET_BAD;
+        return ::socket(address->family, address->socktype, address->protocol);
+    }
+
+    static int prepare_socket(void* data, curl_socket_t fd, curlsocktype) {
+        auto& visit = *static_cast<ConnectionPermission*>(data);
+        std::lock_guard lock(visit.mutex);
+        if (!visit.allowed || visit.sockets.fd_count == FD_SETSIZE) return CURL_SOCKOPT_ERROR;
+        FD_SET(fd, &visit.sockets);
+        return CURL_SOCKOPT_OK;
+    }
+
+    static int close_socket(void* data, curl_socket_t fd) {
+        auto& visit = *static_cast<ConnectionPermission*>(data);
+        {
+            std::lock_guard lock(visit.mutex);
+            FD_CLR(fd, &visit.sockets);
+        }
+        return closesocket(fd) == SOCKET_ERROR;
+    }
+
+    void revoke() {
+        std::lock_guard lock(mutex);
+        allowed = false;
+        // Wake Schannel inside curl_easy_send. Only curl's close callback releases the socket.
+        for (unsigned i = 0; i < sockets.fd_count; ++i) shutdown(sockets.fd_array[i], SD_BOTH);
+    }
+};
+
 class WebSocket {
     using Clock = std::chrono::steady_clock;
+    std::shared_ptr<ConnectionPermission> permission; // curl_easy_cleanup can call close_socket.
     CurlHandle connection{nullptr, curl_easy_cleanup};
     curl_socket_t socket = CURL_SOCKET_BAD;
     Inflater inflater;
@@ -134,12 +176,15 @@ class WebSocket {
     std::string_view pending; // Received bytes in buffer that the reader has not consumed.
 
     bool wait(short events, Clock::time_point deadline) const {
-        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-        if (remaining <= 0ms) return false;
-        WSAPOLLFD fd{socket, events, 0};
-        const int ready = WSAPoll(&fd, 1, static_cast<int>(remaining.count()));
-        if (ready == SOCKET_ERROR) throw TransportError("Room socket poll failed (" + std::to_string(WSAGetLastError()) + ")");
-        return ready != 0;
+        for (;;) {
+            permission->check();
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (remaining <= 0ms) return false;
+            WSAPOLLFD fd{socket, events, 0};
+            const int ready = WSAPoll(&fd, 1, static_cast<int>(std::min(remaining, 50ms).count()));
+            if (ready == SOCKET_ERROR) throw TransportError("Room socket poll failed (" + std::to_string(WSAGetLastError()) + ")");
+            if (ready) return true;
+        }
     }
 
     void send_frame(FrameType type, std::string payload) {
@@ -152,6 +197,7 @@ class WebSocket {
         const auto deadline = Clock::now() + 15s;
         while (!bytes.empty()) {
             size_t sent = 0;
+            permission->check();
             const auto result = curl_easy_send(connection.get(), bytes.data(), bytes.size(), &sent);
             if (result != CURLE_AGAIN) check(result, "Send WebSocket frame");
             bytes.remove_prefix(sent);
@@ -162,7 +208,9 @@ class WebSocket {
     }
 
 public:
-    explicit WebSocket(const Endpoint& address) {
+    explicit WebSocket(const Endpoint& address, std::shared_ptr<ConnectionPermission> visit = std::make_shared<ConnectionPermission>())
+        : permission(std::move(visit)) {
+        permission->check();
         // Declared first so the header list outlives the handle when the upgrade fails.
         std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> request(nullptr, curl_slist_free_all);
         auto handle = open_curl(address.secure);
@@ -183,7 +231,20 @@ public:
         option(CURLOPT_CONNECT_ONLY, 2L);
         option(CURLOPT_WS_OPTIONS, CURLWS_RAW_MODE);
         option(CURLOPT_HTTPHEADER, request.get());
+        option(CURLOPT_OPENSOCKETDATA, permission.get());
+        option(CURLOPT_OPENSOCKETFUNCTION, ConnectionPermission::open_socket);
+        option(CURLOPT_SOCKOPTDATA, permission.get());
+        option(CURLOPT_SOCKOPTFUNCTION, ConnectionPermission::prepare_socket);
+        option(CURLOPT_CLOSESOCKETDATA, permission.get());
+        option(CURLOPT_CLOSESOCKETFUNCTION, ConnectionPermission::close_socket);
+        option(CURLOPT_NOPROGRESS, 0L);
+        option(CURLOPT_XFERINFODATA, permission.get());
+        option(CURLOPT_XFERINFOFUNCTION, +[](void* data, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+            return !static_cast<const ConnectionPermission*>(data)->allowed;
+        });
+        permission->check();
         const auto result = curl_easy_perform(handle.get());
+        permission->check();
         long status = 0;
         check(curl_easy_getinfo(handle.get(), CURLINFO_RESPONSE_CODE, &status), "Read upgrade status");
         if (status && status != 101) throw TransportError("WebSocket upgrade returned HTTP " + std::to_string(status));

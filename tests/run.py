@@ -33,10 +33,12 @@ def run_tests(work, cxx, apworld):
     print("Python: unit tests", flush=True)
     run(sys.executable, "-m", "unittest", "discover", "-s", TESTS)
 
+    data_include = ["-I", work if apworld else TESTS / "fixtures"]
     if apworld:
         print("APWorld contract: options, item and location IDs, and room fixtures", flush=True)
         run(sys.executable, TESTS / "contract.py", apworld)
         run(sys.executable, ROOT / "tools/convert-routes.py", apworld, work / "skip_video_routes.inc")
+        run(sys.executable, ROOT / "tools/convert-rex.py", apworld, work / "rex_placements.inc")
 
     print("C++: WebSocket frames and per-message compression", flush=True)
     cpp("websocket_frames")
@@ -45,7 +47,7 @@ def run_tests(work, cxx, apworld):
     cpp("slot", "slot", args=[TESTS / "fixtures/slot-data.json"])
     cpp("state", "state")
     print("C++: F8 room commands", flush=True)
-    cpp("commands", "commands", "state", "missions", "skip_videos", flags=["-I", work if apworld else TESTS / "fixtures"])
+    cpp("commands", "commands", "state", "missions", "skip_videos", flags=data_include)
     print("C++ mock gameplay: missions, overlay, hints menu and extra buttons", flush=True)
     cpp("missions", "missions", "state")
     cpp("overlay", flags=["-D__cdecl="])
@@ -55,14 +57,14 @@ def run_tests(work, cxx, apworld):
     cpp("moves", "state", "missions", flags=["-D__cdecl="])
     cpp("coins", "state", "missions")
     cpp("collectibles", "state", "missions")
+    print("C++ mock gameplay: save binding and level selector", flush=True)
+    cpp("progress", "state", "missions", "souls", flags=data_include)
 
     if apworld:
-        print("C++ mock gameplay: level selector, Souls and Rex placements", flush=True)
-        run(sys.executable, ROOT / "tools/convert-rex.py", apworld, work / "rex_placements.inc")
-        cpp("progress", "state", "missions", "souls", flags=["-I", work])
-        cpp("souls", "souls", "state", "missions", flags=["-I", work])
+        print("C++ mock gameplay: Souls and Rex placements", flush=True)
+        cpp("souls", "souls", "state", "missions", flags=data_include)
     else:
-        print("F8 commands used the bundled route fixture. Supply --apworld PATH for the APWorld contract, level selector and Souls/Rex checks.")
+        print("F8 commands used the bundled route fixture. Supply --apworld PATH for the APWorld contract and Souls/Rex checks.")
 
 
 def main():

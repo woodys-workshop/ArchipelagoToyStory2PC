@@ -6,7 +6,9 @@
 
 1. Make sure [ToyStory2Fix](https://github.com/cheeseandcereal/ToyStory2Fix/releases) is installed.
 2. Use the PC client packaged with the [Toy Story 2 APWorld](https://github.com/woodys-workshop/Archipelago-Toy-Story-2) that generated your room. Copy `ToyStory2AP.asi` and `ToyStory2AP.ini` into the game's `scripts/` folder.
-3. Edit `scripts/ToyStory2AP.ini`. Under `[Archipelago]`, set `Enabled=true`, `Server` to your room address including its port, and `Slot` to your case-sensitive slot name. Set `Password` if the room requires one. Save the file, launch the game and wait for **Start AP** on the title menu.
+3. Edit `scripts/ToyStory2AP.ini`. Under `[Archipelago]`, set `Enabled=true`, `Server` to your room address including its port, and `Slot` to your case-sensitive slot name. Set `Password` if the room requires one. Save the file and launch the game.
+
+The client tries to connect at startup. To play Archipelago, wait for **Start AP** on the main menu and select it. The client retries if the connection drops. Choosing **Start Game** while it is shown pauses connection attempts and lets you play normally with the game's usual save slots. To switch to Archipelago later, return to the title screen or main menu and select **Start AP** when it appears.
 
 ## Compatibility
 

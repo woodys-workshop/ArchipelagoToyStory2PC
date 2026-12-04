@@ -25,7 +25,7 @@ constexpr wchar_t class_name[] = L"ToyStory2APCommands";
 int command_key = 0; // Set before the hooks are installed, then read on the game thread only.
 std::mutex panel_mutex;
 HWND panel = nullptr;
-bool running = false, update_posted = false;
+bool running = false, closing = false, update_posted = false;
 struct Line {
     std::wstring text;
     LONG url_length;
@@ -104,6 +104,10 @@ void recall(HWND input, bool older) {
 }
 
 void submit(HWND window) {
+    {
+        std::lock_guard lock(panel_mutex);
+        if (closing) return;
+    }
     HWND input = GetDlgItem(window, command_edit);
     wchar_t value[max_input + 1]{};
     const int count = GetWindowTextW(input, value, ARRAYSIZE(value));
@@ -245,13 +249,19 @@ void panel_thread(HWND owner) {
                                  CW_USEDEFAULT, CW_USEDEFAULT, 600, 400, owner, nullptr, cls.hInstance, nullptr);
     }
     if (window) {
+        bool show;
         {
             std::lock_guard lock(panel_mutex);
             panel = window;
+            show = !closing;
         }
-        ShowWindow(window, SW_SHOWNORMAL); // Sends the first WM_SIZE, which sizes the controls before the text is set.
-        update_messages(window);
-        SendMessageW(window, activate, 0, 0);
+        if (show) {
+            ShowWindow(window, SW_SHOWNORMAL); // WM_SIZE lays out the controls before the text is set.
+            update_messages(window);
+            SendMessageW(window, activate, 0, 0);
+        } else {
+            DestroyWindow(window);
+        }
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { DestroyWindow(window); continue; }
@@ -271,9 +281,10 @@ void panel_thread(HWND owner) {
 
 void open_command_panel(HWND owner) {
     std::unique_lock lock(panel_mutex);
-    if (panel) { PostMessageW(panel, activate, 0, 0); return; }
+    if (panel && !closing) { PostMessageW(panel, activate, 0, 0); return; }
     if (running) return;
     running = true;
+    closing = false;
     try { std::thread(panel_thread, owner).detach(); }
     catch (const std::system_error&) {
         running = false;
@@ -305,5 +316,11 @@ void poll_commands() noexcept {
     if (process != GetCurrentProcessId()) return;
     try { open_command_panel(window); }
     catch (...) {} // An optional window must not interrupt the game's callbacks.
+}
+
+void close_commands() noexcept {
+    std::lock_guard lock(panel_mutex);
+    closing = true;
+    if (panel) PostMessageW(panel, WM_CLOSE, 0, 0);
 }
 } // namespace ap

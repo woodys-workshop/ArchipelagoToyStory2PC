@@ -17,6 +17,7 @@
 #include <dinput.h>
 #include <wincrypt.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -82,6 +83,8 @@ struct Call {
     std::uintptr_t site, original, replacement;
 };
 std::vector<Call>* staging = nullptr; // Game thread, only during install.
+std::vector<Call> active_calls;
+std::atomic<GameHooks> active_hooks{GameHooks::none};
 
 bool original_call(const Call& call) {
     const auto* bytes = original_text.data() + (call.site - text_start);
@@ -91,17 +94,60 @@ bool original_call(const Call& call) {
            std::memcmp(reinterpret_cast<const void*>(call.original), target, 8) == 0;
 }
 
-bool commit_calls(const std::vector<Call>& calls, std::string& reason) {
+bool owns_call(const Call& c) {
+    const auto* code = reinterpret_cast<const unsigned char*>(c.site);
+    return code[0] == 0xe8 && c.site + 5 + operand(code + 1) == c.replacement;
+}
+
+bool change_calls(const std::vector<Call>& calls, bool install, std::string& reason) {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    const auto mask = ~static_cast<std::uintptr_t>(info.dwPageSize - 1);
+    std::map<std::uintptr_t, DWORD> pages;
+    std::vector<const Call*> changes;
     for (const auto& c : calls) {
-        const auto distance = static_cast<std::uint32_t>(c.replacement - (c.site + 5));
-        if (!write_code(c.site + 1, &distance, sizeof(distance))) return refuse(reason, "Cannot make a game call operand writable");
+        if (!install && !owns_call(c)) continue;
+        changes.push_back(&c);
+        pages[(c.site + 1) & mask] = 0;
+        pages[(c.site + 4) & mask] = 0;
     }
-    return true;
+
+    // Acquire every page before changing the first operand. A call may straddle two pages.
+    bool writable = true;
+    for (auto& [page, protection] : pages) {
+        DWORD old;
+        if (!VirtualProtect(reinterpret_cast<void*>(page), info.dwPageSize, PAGE_EXECUTE_READWRITE, &old)) {
+            writable = false;
+            break;
+        }
+        protection = old;
+    }
+    const Call* conflict = nullptr;
+    if (writable && install) {
+        for (auto* c : changes) {
+            if (!original_call(*c)) { conflict = c; break; }
+        }
+    }
+    if (writable && !conflict) {
+        for (auto* c : changes) {
+            if (!install && !owns_call(*c)) continue;
+            const auto target = install ? c->replacement : c->original;
+            const auto distance = static_cast<std::uint32_t>(target - (c->site + 5));
+            std::memcpy(reinterpret_cast<void*>(c->site + 1), &distance, sizeof(distance));
+        }
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(text_start), original_text.size());
+    }
+    for (auto [page, protection] : pages) {
+        DWORD unused;
+        if (protection) VirtualProtect(reinterpret_cast<void*>(page), info.dwPageSize, protection, &unused);
+    }
+    if (conflict) return refuse(reason, "Game call or target already changed at RVA " + std::to_string(conflict->site - base));
+    return writable || refuse(reason, "Cannot make a game call operand writable");
 }
 
 void stop_gameplay(const char* details) noexcept {
     world.ready = false;
-    world.online = false;
+    suspend_connection();
     try {
         log(std::string("AP gameplay stopped: ") + details);
     } catch (...) {} // Cleanup must continue even after an allocation or logging failure.
@@ -126,7 +172,6 @@ void finish_update(Game& game, bool active) {
 
 std::uintptr_t native_update, native_map_counts, native_map_choice;
 std::uintptr_t resume_update, resume_map_counts, resume_map_choice;
-bool map_projected = false;
 void (__cdecl *native_menu_flush)();
 
 void __cdecl flush_menu_sprites() {
@@ -183,12 +228,10 @@ int __cdecl after_update(int) {
 }
 
 int __cdecl map_counts(int vanilla) {
-    map_projected = false;
     if (!save_binding_ready()) return vanilla;
     std::lock_guard lock(world_mutex);
     try {
         if (!world.ready || installed_game->file() != 16) return vanilla;
-        map_projected = true;
         auto result = progress_map(*installed_game, world);
         trace_game_progress(*installed_game, world, 16);
         return result;
@@ -197,13 +240,11 @@ int __cdecl map_counts(int vanilla) {
 }
 
 int __cdecl map_choice(int cancelled) {
-    const bool projected = map_projected;
-    map_projected = false;
     if (cancelled) return cancelled;
-    if (!save_binding_ready()) return projected;
+    if (!save_binding_ready()) return 1;
     std::lock_guard lock(world_mutex);
     try {
-        if (!world.ready || installed_game->file() != 16) return projected;
+        if (!world.ready || installed_game->file() != 16) return 1;
         const int index = installed_game->at<std::int16_t>("Toy2::g_levelIndex");
         if (index >= 0 && index < 15) {
             const int file = installed_game->at<int[16]>("Toy2::g_levelFileConversion")[index];
@@ -281,25 +322,19 @@ __declspec(naked) void map_choice_entry() {
     }
 }
 
-bool stage(Game& g, std::string& reason) {
-    if (g.bad_ini) return install_title_display(g, reason);
+bool stage_gameplay(Game& g, std::string& reason) {
     auto add = [&](std::uintptr_t site, const char* name, auto entry, std::uintptr_t& native, std::uintptr_t& resume) {
         native = g.address(name);
         resume = site + 5;
         return register_game_call(site, native, entry, reason);
     };
-    // EnterLevel's loading loop calls the same RenderMenu used by the title, boss results and credits.
-    const auto call = g.address("Toy2::EnterLevel") + 0xb8;
-    if (!inside_text(call, 5)) return refuse(reason, "Missing native menu renderer call");
-    const auto* bytes = original_text.data() + (call - text_start);
-    if (bytes[0] != 0xe8) return refuse(reason, "Unrecognized native menu renderer call");
-    const auto menu = call + 5 + operand(bytes + 1);
+    const auto menu = g.address("Toy2::MainMenu::RenderMenu");
     native_menu_flush = reinterpret_cast<decltype(native_menu_flush)>(g.address("Renderer::Sprite::DrawQueuedSprite"));
     return add(g.address("Toy2::Run") + 0x364, "Toy2::Game::MainLoop", update_entry, native_update, resume_update) &&
            add(g.address("Toy2::LevelSelect::Tick") + 0x11a, "Toy2::ComputeTokenProgress", map_counts_entry, native_map_counts, resume_map_counts) &&
            add(g.address("Toy2::ShowLevelSelect") + 0x75, "Toy2::LevelSelect::Tick", map_choice_entry, native_map_choice, resume_map_choice) &&
            register_game_call(menu + 0x6a, native_menu_flush, flush_menu_sprites, reason) &&
-           install_save_binding(g, reason) && install_progress_display(g, reason) && install_collectible_hooks(g, reason) &&
+           install_progress_display(g, reason) && install_collectible_hooks(g, reason) &&
            install_coin_hooks(g, reason) && install_move_hooks(g, reason) && install_soul_hooks(g, reason) &&
            install_extras(g, reason) && install_overlay(g, reason);
 }
@@ -322,7 +357,10 @@ LRESULT CALLBACK window_call(int code, WPARAM w, LPARAM l) {
                 std::vector<Call> calls;
                 staging = &calls;
                 try {
-                    if (stage(*game, installation.reason) && commit_calls(calls, installation.reason)) installed_game = game;
+                    if (install_title_display(*game, installation.reason) && change_calls(calls, true, installation.reason)) {
+                        installed_game = game;
+                        if (!game->bad_ini && !game->at<std::int16_t>("Toy2::g_pastInitialBoot")) set_title_active(true);
+                    }
                 } catch (const std::exception& e) { installation.reason = e.what(); }
                 staging = nullptr;
             }
@@ -400,6 +438,21 @@ bool write_code(std::uintptr_t site, const void* bytes, std::size_t size) {
     return true;
 }
 
+std::uintptr_t original_game_callee(std::uintptr_t site, std::uint8_t* args, std::size_t args_size) {
+    if (!inside_text(site, 5) || args_size > site - text_start) throw std::runtime_error("Missing native game call");
+    const auto* bytes = original_text.data() + (site - text_start);
+    if (bytes[0] != 0xe8) throw std::runtime_error("Unrecognized native game call");
+    const auto target = site + 5 + operand(bytes + 1);
+    if (!inside_text(target, 8) || !original_call({site, target, 0})) throw std::runtime_error("Game call or target changed at RVA " + std::to_string(site - base));
+    if (args_size) {
+        const auto* original_args = bytes - args_size;
+        if (std::memcmp(reinterpret_cast<const void*>(site - args_size), original_args, args_size) != 0)
+            throw std::runtime_error("Game call arguments changed at RVA " + std::to_string(site - base));
+        std::memcpy(args, original_args, args_size);
+    }
+    return target;
+}
+
 bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintptr_t replacement, std::string& reason) {
     if (!inside_text(site, 5) || !inside_text(original, 8)) return refuse(reason, "Invalid native call registration");
     Call call{site, original, replacement};
@@ -410,6 +463,38 @@ bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintp
     staging->push_back(call);
     return true;
 }
+
+bool set_game_hooks(GameHooks wanted, std::string& reason) {
+    const auto current = active_hooks.load();
+    if (wanted == current || (wanted == GameHooks::profile_menu && current == GameHooks::gameplay)) return true;
+    try {
+        if (wanted == GameHooks::none) {
+            if (current == GameHooks::gameplay) moves_frame(*installed_game, inactive, true);
+            if (!change_calls(active_calls, false, reason)) return false;
+            active_calls.clear();
+        } else {
+            std::vector<Call> calls;
+            staging = &calls;
+            const bool valid = (current != GameHooks::none || install_profile_menu(*installed_game, reason)) &&
+                               (wanted != GameHooks::gameplay || stage_gameplay(*installed_game, reason));
+            staging = nullptr;
+            if (!valid) return false;
+            for (const auto& call : active_calls) {
+                if (!owns_call(call)) return refuse(reason, "Profile hook changed at RVA " + std::to_string(call.site - base));
+            }
+            active_calls.reserve(active_calls.size() + calls.size());
+            if (!change_calls(calls, true, reason)) return false;
+            active_calls.insert(active_calls.end(), calls.begin(), calls.end());
+        }
+        active_hooks = wanted;
+        return true;
+    } catch (const std::exception& e) {
+        staging = nullptr;
+        return refuse(reason, e.what());
+    }
+}
+
+bool save_binding_ready() { return active_hooks.load() != GameHooks::none; }
 
 bool install_frames(Game& game, std::string& reason) {
     // BuildWindow registers the Toy2 class on the thread that calls Run. Wait only for

@@ -11,6 +11,7 @@
 
 #include <bcrypt.h>
 #include <wincrypt.h>
+#include <condition_variable>
 #include <deque>
 #include <future>
 #include <optional>
@@ -25,6 +26,9 @@ constexpr char checksum[] = "ffbebed443a7b80c54fe0d51df80d62ddb1b5ba6";
 // SHA-256 of the two sorted name/ID dictionaries (compact UTF-8 JSON, no groups).
 constexpr char catalog_hash[] = "6e6a38e0aef6fc23914fadc2dcbdb275a8ecd48e38009be1b8edbdd70b7c3f58";
 constexpr int max_slots = 65535;
+
+std::condition_variable connection_changed;
+std::shared_ptr<net::ConnectionPermission> connection_permission;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -464,45 +468,51 @@ struct Room {
         }
     }
 
-    void activate() {
-        staged.command_room = command_room;
+    void activate(net::ConnectionPermission& permission) {
+        permission.check();
         World next;
-        bool reconnect;
         {
             std::lock_guard lock(world_mutex);
-            reconnect = world.slot >= 0;
-            if (reconnect) {
-                require(world.local.at("room_id") == marker, "Room identity marker changed; pending checks belong to the previous room");
-                require(world.seed == staged.seed && world.team == staged.team && world.slot == staged.slot &&
-                        world.options.dump() == staged.options.dump() && world.active_ids == staged.active_ids, "Room, profile or generated slot changed on reconnect");
-                require(contains(staged.checked_ids, world.checked_ids) && staged.receipts.size() >= world.receipts.size() &&
-                        std::equal(world.receipts.begin(), world.receipts.end(), staged.receipts.begin()),
-                        "Server lost acknowledged checks or item history; refusing to replay progress");
-                next = world;
-            }
+            next = world;
         }
-        if (!reconnect) {
+        if (next.slot < 0) {
             std::string reason;
-            staged.local["room_id"] = marker;
-            if (!initialize_profile(config, staged, checked_on_connect, reason)) throw std::runtime_error("Cannot open AP profile: " + reason);
-            merge_storage(staged);
-            save(config, staged);
-            if (!authenticate_save_binding(profile_directory(config, staged), reason)) throw std::runtime_error("Cannot bind AP saves: " + reason);
-            std::lock_guard lock(world_mutex);
-            world = staged;
-            world.ready = world.online = true;
+            next = staged;
+            next.command_room = command_room;
+            next.local["room_id"] = marker;
+            if (!initialize_profile(config, next, checked_on_connect, reason)) throw std::runtime_error("Cannot open AP profile: " + reason);
+            try {
+                permission.check();
+                merge_storage(next);
+                save(config, next);
+                if (!prepare_save_binding(profile_directory(config, next), reason)) throw std::runtime_error("Cannot bind AP saves: " + reason);
+                std::lock_guard lock(world_mutex);
+                permission.check();
+                world = std::move(next);
+                world.ready = world.online = true;
+            } catch (...) {
+                close_profile();
+                throw;
+            }
         } else {
+            require(next.local.at("room_id") == marker, "Room identity marker changed; pending checks belong to the previous room");
+            require(next.seed == staged.seed && next.team == staged.team && next.slot == staged.slot &&
+                    next.options.dump() == staged.options.dump() && next.active_ids == staged.active_ids, "Room, profile or generated slot changed on reconnect");
+            require(contains(staged.checked_ids, next.checked_ids) && staged.receipts.size() >= next.receipts.size() &&
+                    std::equal(next.receipts.begin(), next.receipts.end(), staged.receipts.begin()),
+                    "Server lost acknowledged checks or item history; refusing to replay progress");
             acknowledge(next, staged.checked_ids);
             next.receipts = staged.receipts;
             next.inventory = staged.inventory;
             merge_storage(next);
             save(config, next);
-            // Gameplay may have earned more checks or local progress during the write.
+            // Keep the existing profile consistent with its journal even if this visit was canceled during the write.
             std::lock_guard lock(world_mutex);
             acknowledge(world, staged.checked_ids);
             world.receipts = std::move(next.receipts);
             world.inventory = std::move(next.inventory);
             merge_storage(world);
+            permission.check();
             world.command_room = command_room;
             world.online = true;
         }
@@ -510,7 +520,9 @@ struct Room {
         for (const auto& item : staged.receipts) if (item.location > 0) request_names(item.player);
         heartbeat = Clock::now() + 10s;
         if (staged.option("death_link")) send({{"cmd", "ConnectUpdate"}, {"tags", {"AP", "DeathLink"}}});
+        permission.check();
         log("Connected to seed " + staged.seed + ", team " + std::to_string(staged.team) + ", slot " + std::to_string(staged.slot) + " (" + config.player + ")");
+        permission.check();
         skip_videos::refresh();
     }
 
@@ -572,18 +584,19 @@ struct Room {
             const HudLine spans{{"Sent "}, {display_name(true, sent->recipient, sent->item), item_color(sent->flags)},
                                 {" to "}, {player_name(sent->recipient), HudColor::cyan}};
             std::lock_guard lock(world_mutex);
-            if (sent->revision == item_feed_revision()) queue_overlay(world, OverlayCategory::sent, spans);
+            if (world.online && sent->revision == item_feed_revision()) queue_overlay(world, OverlayCategory::sent, spans);
         }
     }
 
-    void flush_messages(bool closing = false) {
+    void flush_messages(const net::ConnectionPermission* closing = nullptr) {
         while (!waiting_messages.empty()) {
             auto& message = waiting_messages.front();
             if (message.sent) {
                 std::lock_guard lock(world_mutex);
                 if (!(feed_mode(world) & 1) || message.sent->revision != item_feed_revision()) message.sent.reset();
             }
-            if (!closing && Clock::now() < message.deadline) {
+            if (closing) closing->check();
+            else if (Clock::now() < message.deadline) {
                 if (message.sent && needs_names(message.sent->recipient)) {
                     // Recheck the feed before starting a HUD-only request that waited behind another catalog.
                     if (requested_games.empty()) request_names(message.sent->recipient);
@@ -798,6 +811,7 @@ struct Room {
         std::vector<Json> queued;
         {
             std::lock_guard lock(world_mutex);
+            if (!world.online) return;
             if (deaths && !world.incoming_death) {
                 world.incoming_death = true;
                 --deaths;
@@ -813,14 +827,19 @@ struct Room {
         }
     }
 
-    void run() {
+    void run(net::ConnectionPermission& permission) {
         const auto deadline = Clock::now() + 45s;
         auto next_tick = Clock::now();
-        for (;;) {
-            if (auto bytes = socket.receive(50ms)) {
+        while (permission.allowed) {
+            auto bytes = socket.receive(50ms);
+            permission.check();
+            if (bytes) {
                 auto packets = parse_json(*bytes);
-                for (const auto& p : array(packets, 4096)) packet(p);
-                if (!live && storage_read && !marker.empty() && !syncing) activate();
+                for (const auto& p : array(packets, 4096)) {
+                    permission.check();
+                    packet(p);
+                }
+                if (!live && storage_read && !marker.empty() && !syncing) activate(permission);
             }
             const auto now = Clock::now();
             if (!live && now >= deadline) throw net::TransportError("Timed out authenticating the Toy Story 2 slot");
@@ -833,18 +852,49 @@ struct Room {
     }
 };
 
-void disconnected(const std::string& reason, bool stop) {
-    {
-        std::lock_guard lock(world_mutex);
-        world.online = false;
-        if (stop) world.ready = false;
-        world.incoming_death = false;
-        world.npc_scouts.clear();
-        world.tracker_tab.clear();
-        world.outgoing.clear();
-    }
-    log(reason);
+void disconnected() { // world_mutex held
+    world.online = false;
+    world.incoming_death = false;
+    world.npc_scouts.clear();
+    world.tracker_tab.clear();
+    world.outgoing.clear();
 }
+
+bool log_if_allowed(const net::ConnectionPermission& visit, std::string_view message) {
+    if (!visit.allowed) return false;
+    log(message);
+    return visit.allowed;
+}
+
+std::unique_ptr<net::WebSocket> connect(const Config& config, const net::Endpoint& address,
+                                        const std::shared_ptr<net::ConnectionPermission>& permission) {
+    // A canceled DNS, TLS or HTTP upgrade can still be unwinding when the next title visit starts.
+    std::packaged_task open([address, permission] { return std::make_unique<net::WebSocket>(address, permission); });
+    auto result = open.get_future();
+    std::thread(std::move(open)).detach();
+    while (permission->allowed) {
+        if (result.wait_for(100ms) == std::future_status::ready) return result.get();
+        checkpoint(config);
+    }
+    return {};
+}
+}
+
+void suspend_connection() { // world_mutex orders revocation with Room::activate's publication.
+    if (connection_permission) {
+        connection_permission->revoke();
+        connection_permission.reset();
+    }
+    disconnected();
+    connection_changed.notify_one();
+}
+
+void set_connection_allowed(bool allowed) {
+    std::lock_guard lock(world_mutex);
+    if (allowed == static_cast<bool>(connection_permission)) return;
+    if (!allowed) return suspend_connection();
+    connection_permission = std::make_shared<net::ConnectionPermission>();
+    connection_changed.notify_one();
 }
 
 // A TransportError reconnects with backoff. Any other exception stops the client until the game restarts.
@@ -852,33 +902,53 @@ void run_network(const Config& config) {
     try {
         const auto address = net::endpoint(config.server);
         const std::string client_id = random_id();
-        auto delay = 1s;
         for (;;) {
-            try {
-                log("Connecting to the Archipelago server...");
-                // DNS and TLS can take seconds. Keep recording offline gameplay during connection setup.
-                auto connecting = std::async(std::launch::async, [&address] { return std::make_unique<net::WebSocket>(address); });
-                while (connecting.wait_for(200ms) != std::future_status::ready) checkpoint(config);
-                auto socket = connecting.get();
-                Room room{config, *socket, client_id};
-                try { room.run(); }
-                catch (...) {
-                    room.flush_messages(true);
-                    if (room.live) delay = 1s;
-                    throw;
+            std::unique_lock lock(world_mutex);
+            connection_changed.wait(lock, [] { return connection_permission && connection_permission->allowed; });
+            const auto visit = connection_permission;
+            lock.unlock();
+            auto delay = 1s;
+            while (log_if_allowed(*visit, "Connecting to the Archipelago server...")) {
+                try {
+                    auto socket = connect(config, address, visit);
+                    if (!socket || !visit->allowed) break;
+                    Room room{config, *socket, client_id};
+                    try { room.run(*visit); }
+                    catch (...) {
+                        if (!visit->allowed) break;
+                        room.flush_messages(visit.get());
+                        if (room.live) delay = 1s;
+                        throw;
+                    }
+                } catch (const net::TransportError& error) {
+                    {
+                        std::lock_guard guard(world_mutex);
+                        if (!visit->allowed) break;
+                        disconnected();
+                    }
+                    const auto message = std::string(error.what()) + ". Reconnecting in " + std::to_string(delay.count()) + "s.";
+                    if (!log_if_allowed(*visit, message)) break;
+                    const auto retry = Clock::now() + delay;
+                    while (visit->allowed && Clock::now() < retry) {
+                        checkpoint(config);
+                        std::unique_lock guard(world_mutex);
+                        const auto wake = world.slot < 0 ? retry : std::min(retry, Clock::now() + 200ms);
+                        connection_changed.wait_until(guard, wake, [&] { return !visit->allowed; });
+                    }
+                    delay = std::min(delay * 2, 15s);
+                } catch (...) {
+                    if (visit->allowed) throw;
                 }
-            } catch (const net::TransportError& error) {
-                disconnected(std::string(error.what()) + ". Reconnecting in " + std::to_string(delay.count()) + "s.", false);
-                const auto retry = Clock::now() + delay;
-                do {
-                    checkpoint(config);
-                    std::this_thread::sleep_for(200ms);
-                } while (Clock::now() < retry);
-                delay = std::min(delay * 2, 15s);
             }
+            checkpoint(config);
         }
     } catch (const std::exception& error) {
-        disconnected(std::string("Archipelago stopped: ") + error.what(), true);
+        {
+            std::lock_guard lock(world_mutex);
+            world.ready = false;
+            suspend_connection();
+        }
+        log(std::string("Archipelago stopped: ") + error.what());
         try { checkpoint(config); }
         catch (const std::exception& save_error) { log(save_error.what()); }
     }

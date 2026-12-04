@@ -18,7 +18,9 @@ bool level_accessible(const World& state, int file);
 // Before a native gameplay update of a locked level. An existing transition keeps its own countdown.
 void eject_locked_level(Game& game);
 bool install_title_display(Game& game, std::string& reason);
+bool install_profile_menu(Game& game, std::string& reason);
 bool install_progress_display(Game& game, std::string& reason);
+void set_title_active(bool active);
 
 // For a ready world in the selector, before it reads the starting story index. Returns its packed menu progress:
 // bits 0-7: last navigable story index; 8-15: tokens needed there; 16-23: tokens held.
