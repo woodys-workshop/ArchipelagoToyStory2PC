@@ -3,6 +3,7 @@
 #include "commands.hpp"
 #include "extras.hpp"
 #include "hooks.hpp"
+#include "overlay.hpp"
 #include "progress.hpp"
 #include "save_binding.hpp"
 
@@ -12,9 +13,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
+#include <optional>
 #include <random>
 #include <stdexcept>
+#include <utility>
 
 namespace ap {
 namespace {
@@ -39,9 +43,9 @@ struct Edit {
 
 // The battery capacity as the imm16 that the two battery gates patch in; 14 is the native value.
 char pickup_cap[2] = {14, 0};
-// A move gate skips the branch that starts the move. Climbing, releasing a pole and ordinary jumps run on other paths.
+// Movesanity gates move starts. Ordinary jumps and moving on or releasing a pole use separate paths.
 enum Gate { Laser, LaserWindup, Spin, Stomp, Visor, DoubleJump, Pole, Vault, Rope, Ledge, Push, EnemyDamage,
-            BatteryCompare, BatteryLimit, TokenExit, LaserCharge, SpinCharge, GateCount };
+            BatteryCompare, BatteryLimit, TokenExit, LaserCharge, SpinCharge, FreezeJump, GateCount };
 Edit gates[] = {
     {"Toy2::Buzz::TickGunFire", 0x2e1, "\x74\x11"sv, "\x74\x09"sv}, // Laser: no ammo: return; disc and grapple still fire
     {"Toy2::Buzz::TickGunFire", 0x57, "\x74\x30"sv, "\xeb\x30"sv}, // LaserWindup
@@ -60,6 +64,7 @@ Edit gates[] = {
     {"Toy2::Collectables::Interactions", 0x8fd, "\x74\x2a"sv, "\x90\x90"sv}, // TokenExit
     {"Toy2::Buzz::TickGunFire", 0x123, "\x83\xfa\x40\x7c\x0b"sv, "\x33\xd2\x90\xeb\x05"sv}, // LaserCharge: store zero hold; discs and green fire bypass this block.
     {"Toy2::Buzz::TickSpinHover", 0x12c, "\x83\xf8\x3c"sv, "\x33\xc0\x90"sv}, // SpinCharge: store zero charge; the quick spin has its own timer.
+    {"Toy2::Buzz::UpdateJumpAndGravity", 0x60, "\x81\xe1\x00\x40\x00\x00"sv, "\x81\xe1\x00\x00\x00\x00"sv}, // FreezeJump: read even a buffered Jump as released.
 };
 static_assert(std::size(gates) == GateCount);
 
@@ -115,6 +120,8 @@ bool take(World& state, Effect effect, bool all = false) {
 }
 
 void (__cdecl* native_movie)(int, int, int) = nullptr;
+int (__cdecl* native_movie_by_id)(int) = nullptr;
+int* mpeg_disabled = nullptr;
 void (__cdecl* native_clear_screen)() = nullptr;
 Game* native_game = nullptr;
 constexpr unsigned movie_flags = 0x157; // Save0Data::moviesUnlocked
@@ -136,6 +143,13 @@ int __cdecl movie_buttons() {
 std::uint8_t* watched_movies() {
     return reinterpret_cast<std::uint8_t*>(native_game->address("SaveManager::g_save0Data")) + movie_flags;
 }
+
+template<class T> struct ScopedValue {
+    T& setting;
+    T original;
+    ScopedValue(T& setting, T value) : setting(setting), original(std::exchange(setting, value)) {}
+    ~ScopedValue() { setting = original; }
+};
 
 void __cdecl play_movie(int id, int background, int force) {
     // The game calls here only for a level's introduction or a boss win. The movie player
@@ -164,9 +178,17 @@ void __cdecl play_movie(int id, int background, int force) {
             return;
         }
     }
-    forced_movie_playing = trap;
-    native_movie(id, background, force);
-    forced_movie_playing = false;
+    ScopedValue playing(forced_movie_playing, trap);
+    if (!trap || *mpeg_disabled) {
+        native_movie(id, background, force);
+        return;
+    }
+    {
+        // Let the native transition show its card without playing the film, with either Fix branch.
+        ScopedValue disable(*mpeg_disabled, 1);
+        native_movie(id, background, force);
+    }
+    native_movie_by_id(id + 10);
 }
 
 void __cdecl boss_clear_screen() {
@@ -183,10 +205,30 @@ void __cdecl boss_clear_screen() {
     if (id == next_trap_movie) watched_movies()[id] = 0;
 }
 
+bool resolve_movie_player(std::uintptr_t unlock, std::string& reason) {
+    std::uint8_t args[0x26]; // Watched/force check through the pushes of background and id + 10.
+    const auto transition = original_game_callee(unlock + 0x26, args, sizeof(args));
+    constexpr unsigned transition_size = 0xa1;
+    const auto* original = original_game_code(transition, transition_size);
+    const auto* live = reinterpret_cast<const std::uint8_t*>(transition);
+    for (unsigned i = 0; i < transition_size; ++i) {
+        if (live[i] == original[i]) continue;
+        if (i == 0x10 && live[i] == 0x72) continue; // ReduceLoads: skip the wait for a zero background.
+        if (i == 0x8a && live[i] == 0xeb) continue; // SkipCutscenes: jump past the by-ID player.
+        return refuse(reason, "Unrecognized native movie transition");
+    }
+    std::uint32_t flag;
+    std::memcpy(&flag, original + 0x84, sizeof(flag)); // mov eax,[MPEG disabled]
+    mpeg_disabled = reinterpret_cast<int*>(static_cast<std::uintptr_t>(flag));
+    native_movie_by_id = reinterpret_cast<decltype(native_movie_by_id)>(original_game_callee(transition + 0x91));
+    return true;
+}
+
 bool movie_calls(const Game& game, std::string& reason) {
     auto run = game.address("Toy2::Run");
     auto target = game.address("Toy2::UnlockAndPlayMovie");
     native_movie = reinterpret_cast<decltype(native_movie)>(target);
+    if (!resolve_movie_player(target, reason)) return false;
     std::vector<unsigned> offsets;
     // The US-family builds have two map calls; the other builds join those branches at one call.
     for (unsigned off : {0x576, 0x60c, 0x62b, 0x617}) {
@@ -224,53 +266,55 @@ struct Visit {
     int file = 0, transition = 0, capacity_items = -1, grounded = 0;
     bool linked = false, super_spin = false, spin_used = false, charged_spin = false, ejecting = false;
     int spin_hold = 0, cooldown = 0, boot_delay = 0;
+    bool hide_laser = false, hide_spin = false;
+    bool cooldown_meter = false; // The last gated frame projects charge 1 at zero remaining ticks.
     int freeze = 0, enemies = 0, narrow = 0, invincible = 0, scare = 0;
     int voice_time = 0, voice_delay = 0;
     Effect voice = Whoa;
 } visit;
 
 void (__cdecl* native_hud)() = nullptr;
-bool cooldown_meter = false, hide_laser = false, hide_spin = false;
-int* toy_hud_count = nullptr;
+bool move_frame_active = false;
 
-void draw_native_hud(int* count) {
+void draw_visit_hud() {
+    std::optional<ScopedValue<int>> count, spin, firing, green;
+    int& toys = native_game->at<int>("Toy2::g_collectionCount");
     // The owner uses -1 for accepted toys; the HUD adds the count to its zero digit.
-    const bool accepted = count && *count == -1 && save_binding_ready() && visit.file == native_game->file();
-    if (accepted) *count = 0;
+    if (visit.file % 3 && toys == -1) count.emplace(toys, 0);
+    auto& timers = native_game->at<std::int16_t[11]>("Toy2::g_hudWidgetTimers");
+    if (visit.hide_spin || visit.cooldown_meter) {
+        spin.emplace(native_game->at<int>("Toy2::Buzz::g_unk53C83C"), visit.hide_spin ? 0 : std::clamp((visit.cooldown + 2) / 3, 1, 59));
+        if (visit.hide_spin) timers[3] = 0;
+    }
+    // Discs and grapple hooks share the laser widget.
+    if (visit.hide_laser && !native_game->at<int>("Toy2::g_discLauncherTimer") && !native_game->at<int>("Toy2::g_grappleTimer")) {
+        firing.emplace(native_game->at<int>("Toy2::Buzz::g_fireChargeTimer"), 0);
+        green.emplace(native_game->at<int>("Toy2::Buzz::g_greenGunCharge"), 0);
+        timers[4] = 0;
+    }
     native_hud();
-    if (accepted) *count = -1;
+}
+
+void draw_native_hud(bool active) {
+    if (active && save_binding_ready() && visit.file == native_game->file()) draw_visit_hud();
+    else native_hud();
+    measure_overlay_hud();
 }
 
 void __cdecl draw_paused_hud() {
     poll_commands();
-    // PauseLoop has no move-frame callbacks. Check the current AP visit before projecting its count.
-    int& toys = native_game->at<int>("Toy2::g_collectionCount");
-    int* count = nullptr;
-    if (toys == -1 && visit.file % 3) {
+    // PauseLoop renders the last move frame for the current visit.
+    bool active;
+    {
         std::lock_guard lock(world_mutex);
-        if (world.ready && level_accessible(world, visit.file)) count = &toys;
+        active = world.ready && level_accessible(world, visit.file);
     }
-    draw_native_hud(count);
+    draw_native_hud(active);
 }
 
 void __cdecl draw_hud() {
     prepare_coin_hud();
-    if (!cooldown_meter && !hide_laser && !hide_spin) { draw_native_hud(toy_hud_count); return; }
-    int& charge = native_game->at<int>("Toy2::Buzz::g_unk53C83C");
-    int& green = native_game->at<int>("Toy2::Buzz::g_greenGunCharge");
-    const int real_charge = charge, real_green = green;
-    // HUD is inside MainLoop, after all movement and damage. Its meter can show the cooldown
-    // without starting a spin. Discs and grapple hooks share the laser widget.
-    auto& timers = native_game->at<std::int16_t[11]>("Toy2::g_hudWidgetTimers");
-    if (hide_spin) { charge = 0; timers[3] = 0; }
-    if (cooldown_meter) charge = std::clamp((visit.cooldown + 2) / 3, 1, 59);
-    bool hide_gun = hide_laser && !native_game->at<int>("Toy2::g_discLauncherTimer") && !native_game->at<int>("Toy2::g_grappleTimer");
-    int& firing = native_game->at<int>("Toy2::Buzz::g_fireChargeTimer");
-    const int real_firing = firing;
-    if (hide_gun) { firing = 0; green = 0; timers[4] = 0; }
-    draw_native_hud(toy_hud_count);
-    if (cooldown_meter || hide_spin) charge = real_charge;
-    if (hide_gun) { green = real_green; firing = real_firing; }
+    draw_native_hud(move_frame_active);
 }
 
 int ticks(const Game& game) { return static_cast<int>(std::clamp(game.at<unsigned>("Renderer::g_frameDelta"), 1u, 4u)); }
@@ -477,9 +521,9 @@ void permissions(Game& game, World& state, int dt) {
     gate(LaserWindup, !laser && !gadget);
     if (!laser && !gadget) firing = hold = 0;
     if (visit.super_spin) charge = -302;
-    cooldown_meter = visit.cooldown > 0;
-    hide_spin = !spin;
-    hide_laser = !laser || laser == 4;
+    visit.cooldown_meter = visit.cooldown > 0;
+    visit.hide_spin = !spin;
+    visit.hide_laser = !laser || laser == 4;
     visit.cooldown = std::max(0, visit.cooldown - dt);
 }
 
@@ -510,6 +554,7 @@ void timed_effects(Game& game, World& state, Buzz& buzz, int dt) {
     if (visit.invincible <= 0 && take(state, Invincible)) visit.invincible = 900;
     gate(EnemyDamage, visit.enemies > 0);
     if (visit.freeze > 0) {
+        gate(FreezeJump, true);
         // MainLoop reads the physical action word and then applies the player's control scheme.
         game.at<std::uint16_t>("InputManager::g_curButtonsPressed") &= 0x0008;
         game.at<std::uint16_t>("InputManager::g_directionInputState") &= 0x0008;
@@ -670,16 +715,24 @@ static void update_moves(Game& game, World& state, int file, bool after) {
 void moves_frame(Game& game, World& state, bool after) {
     if (after) {
         // Gates live for one native update, including the actor and pickup interactions after Buzz moves.
-        toy_hud_count = nullptr;
-        for (int i = 0; i < GateCount; ++i) gate(static_cast<Gate>(i), false);
-        cooldown_meter = hide_laser = hide_spin = false;
+        move_frame_active = false;
+        // A conflict at one gate must not leave the other owned edits installed.
+        std::exception_ptr conflict;
+        for (int i = 0; i < GateCount; ++i) {
+            try { gate(static_cast<Gate>(i), false); }
+            catch (...) { if (!conflict) conflict = std::current_exception(); }
+        }
+        if (conflict) std::rethrow_exception(conflict);
     }
     if (!state.ready) {
         visit = {};
         return;
     }
     const int file = game.file();
-    if (!after && file % 3) toy_hud_count = &game.at<int>("Toy2::g_collectionCount");
+    if (!after) {
+        move_frame_active = true;
+        visit.hide_spin = visit.hide_laser = visit.cooldown_meter = false;
+    }
     update_moves(game, state, file, after);
     record_vitals(game, state);
 }

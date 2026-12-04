@@ -12,49 +12,59 @@ using hud_font::TextureSlot;
 static_assert(offsetof(BitmapNode, pixels) == 0x84 && offsetof(BitmapNode, name) == 0xac);
 static_assert(offsetof(TextureSlot, bitmap) == 0x10);
 
-int create_mask(const Game& game, const std::uint32_t* pixels) {
+bool copy_mask(const OverlayFont& font, RGBTRIPLE* dest) {
+    const int size = font.atlas_side / 4;
+    const int origin = font.atlas_side / 2;
+    for (int y = 0; y < size; ++y) {
+        // Both buffers are bottom-up. The glyph block starts halfway across and halfway up.
+        const auto* row = font.mask_pixels + (origin + y) * font.atlas_side + origin;
+        for (int x = 0; x < size; ++x) {
+            const auto pixel = row[x];
+            if (!hud_font::valid_pixel(pixel)) return false;
+            const auto shade = static_cast<BYTE>(pixel >> 16);
+            *dest++ = pixel ? RGBTRIPLE{shade, shade, shade} : RGBTRIPLE{0, 255, 0};
+        }
+    }
+    return true;
+}
+
+int create_mask(const Game& game, const OverlayFont& font) {
     const auto create = reinterpret_cast<int (__cdecl*)(HBITMAP, const char*, int)>(game.address("Nu3D::CreateTextureResource"));
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = info.bmiHeader.biHeight = 64;
+    info.bmiHeader.biWidth = info.bmiHeader.biHeight = font.atlas_side / 4;
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 24;
     void* bits = nullptr;
     HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!bitmap) return 0;
-    for (int y = 0; y < 64; ++y) {
-        // The loaded texture and the DIB both store their bottom row first.
-        const auto* source = pixels + (255 - (64 + y)) * 256 + 128;
-        auto* row = static_cast<RGBTRIPLE*>(bits) + (63 - y) * 64;
-        for (int x = 0; x < 64; ++x) {
-            const auto shade = static_cast<BYTE>(source[x] >> 16);
-            row[x] = (source[x] >> 24) ? RGBTRIPLE{shade, shade, shade} : RGBTRIPLE{0, 255, 0};
-        }
-    }
-    const int index = create(bitmap, mask_name, 8); // Native green color key.
+    int index = 0;
+    if (bits && copy_mask(font, static_cast<RGBTRIPLE*>(bits))) index = create(bitmap, mask_name, 8);
     DeleteObject(bitmap);
     return index;
 }
 }
 
-int overlay_mask_texture(const Game& game, const std::uint32_t* pixels) {
-    if (!pixels) return 0;
+int overlay_mask_texture(const Game& game, const OverlayFont& font) {
+    if (!font.mask_pixels) return 0;
     static TextureSlot* mask = nullptr;
-    static const std::uint32_t* source_pixels = nullptr;
+    static OverlayFont source{};
     static ULONGLONG retry_after = 0;
+    const bool same_source = font == source;
+    const bool software = hud_font::software_renderer(game);
     // The slot pool is permanent; level cleanup clears its bitmap and can reuse the same slot for other art.
     const bool ours = mask && mask->bitmap && std::memcmp(mask->bitmap->name, mask_name, sizeof(mask_name)) == 0;
-    if (ours && pixels == source_pixels && mask->bitmap->drawable(game)) return mask->index;
+    if (ours && same_source && mask->bitmap->drawable(software)) return mask->index;
     const auto now = GetTickCount64();
-    if (pixels == source_pixels && now < retry_after) return 0;
+    if (same_source && now < retry_after) return 0;
     if (ours) {
         const auto release = reinterpret_cast<TextureSlot* (__cdecl*)(TextureSlot*)>(game.address("NGNLoader::ReleaseTextureData"));
         release(mask);
     }
-    source_pixels = pixels;
-    const int index = create_mask(game, source_pixels);
+    source = font;
+    const int index = create_mask(game, font);
     mask = TextureSlot::get(game, index);
-    if (mask && mask->bitmap && mask->bitmap->drawable(game)) {
+    if (mask && mask->bitmap && mask->bitmap->drawable(software)) {
         retry_after = 0;
         return index;
     }

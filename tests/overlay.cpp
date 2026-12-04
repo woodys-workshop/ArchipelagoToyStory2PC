@@ -11,8 +11,8 @@ static bool bound = true;
 bool save_binding_ready() { return bound; }
 int World::option(std::string_view key) const { return options.value(std::string(key), 0); }
 static int file = 1, texture = 75, flushes = 0;
-static int software = 0, hints_frames = 0;
-static std::uint32_t pixel;
+static int software = 0, hints_frames = 0, hints_closes = 0;
+static std::uint32_t pixels[256 * 256];
 static hud_font::BitmapNode atlas{};
 static hud_font::TextureSlot slot{{}, 75, &atlas};
 static int subtitle = 0;
@@ -21,16 +21,21 @@ static bool gameplay = true;
 bool in_gameplay_frame() { return gameplay; }
 static std::vector<HudLine> menu;
 std::vector<HudLine> hints_menu_frame(const Game&, World&) { ++hints_frames; return menu; }
+void close_hints_menu() { ++hints_closes; }
 static int mask_texture = 76, mask_requests = 0;
-int overlay_mask_texture(const Game& game, const std::uint32_t* pixels) {
-    assert(&game == native_game && texture && (!pixels || pixels == &pixel));
+int overlay_mask_texture(const Game& game, const OverlayFont& font) {
+    assert(&game == native_game && texture && (!font.mask_pixels || font.mask_pixels == pixels));
     ++mask_requests;
-    return pixels ? mask_texture : 0;
+    return font.mask_pixels ? mask_texture : 0;
 }
 static std::string painted;
 static std::vector<std::pair<int, int>> positions;
 static std::vector<std::uint32_t> inks;
 static int band = 0;
+static QueuedSprite native_sprite{}, measured_sprite{};
+static const QueuedSprite* queue_head = &native_sprite;
+static int available_sprites = 0, measurements = 0;
+static float native_hud_width = 1;
 static void (*hook)();
 static void flush() { ++flushes; }
 static int texture_id(int wanted) {
@@ -43,6 +48,14 @@ static hud_font::TextureSlot* texture_slot(unsigned id) {
 }
 static void sprite(float x, float y, float width, float height, const UV* first, const UV* last, int id,
                    std::uint32_t color, int flags) {
+    if (!height) {
+        assert(available_sprites > 0 && !id && !x && !y && width == 1 && !color && flags == 0xc40);
+        --available_sprites;
+        ++measurements;
+        measured_sprite.width = width * native_hud_width;
+        queue_head = &measured_sprite;
+        return;
+    }
     const bool offer = subtitle && gameplay && world.npc_dialogue.shop && world.npc_dialogue.file == file;
     const int top = offer ? 30 : paused ? 170 : (subtitle && gameplay ? 72 : 52);
     const int row = static_cast<int>(y * 256);
@@ -52,7 +65,8 @@ static void sprite(float x, float y, float width, float height, const UV* first,
         return;
     }
     assert(!band); // The band is queued after the page, so the game draws it first.
-    assert(width == 8.0f / 512 && height == 8.0f / 256 && x >= 16.0f / 512 && x + width <= 496.0f / 512);
+    assert(width == 8.0f / 512 * native_hud_width && height == 8.0f / 256);
+    assert(x >= 2 * width && x + width <= 1 - 2 * width);
     int menu_y = menu.size() > 1 ? 100 - 5 * static_cast<int>(menu.size()) : 157;
     bool menu_row = paused && !menu.empty() && row >= menu_y && (row - menu_y) % 10 == 0 &&
                     row < menu_y + 10 * static_cast<int>(menu.size());
@@ -74,6 +88,8 @@ std::uintptr_t Game::address(std::string_view key) const {
     if (key == "Toy2::RenderGame") return 0x10000;
     if (key == "Renderer::Sprite::DrawQueuedSprite") return reinterpret_cast<std::uintptr_t>(&flush);
     if (key == "Renderer::Sprite::Queue2DSprite") return reinterpret_cast<std::uintptr_t>(&sprite);
+    if (key == "Renderer::Sprite::g_queued2DSprite") return reinterpret_cast<std::uintptr_t>(&queue_head);
+    if (key == "Renderer::Sprite::g_spriteBuffer2DCount") return reinterpret_cast<std::uintptr_t>(&available_sprites);
     if (key == "NGNLoader::GetTextureDataIndex") return reinterpret_cast<std::uintptr_t>(&texture_id);
     if (key == "NGNLoader::GetTextureDataByIndex") return reinterpret_cast<std::uintptr_t>(&texture_slot);
     if (key == "Renderer::g_isSoftwareRendering") return reinterpret_cast<std::uintptr_t>(&software);
@@ -115,15 +131,20 @@ static void post(OverlayCategory c, std::string_view msg) {
     queue_overlay(world, c, msg);
 }
 
+static void row_number_atlas() {
+    for (int y = 0; y < 256; ++y) std::fill_n(pixels + y * 256, 256, y);
+}
+
 static void font_availability() {
     items = notices = {};
     paused = 1;
     menu = {{{"randomizer", HudColor::orange}}};
     assert(queue_overlay(world, OverlayCategory::received, HudLine{{"item", HudColor::lime}}));
     auto hidden = [] {
-        const int before = hints_frames;
+        const int before = hints_frames, closes = hints_closes;
         step("");
-        assert(hints_frames == before && items.size() == 1 && items.front().until == Clock::time_point::max());
+        assert(hints_frames == before && hints_closes == closes + 1);
+        assert(items.size() == 1 && items.front().until == Clock::time_point::max());
     };
     for (int missing : {0, -1, 2001}) {
         texture = missing;
@@ -135,8 +156,13 @@ static void font_availability() {
     slot.bitmap = &atlas;
     atlas.texture = nullptr;
     hidden(); // Hardware cannot use the CPU pixels alone.
+    atlas.texture = pixels;
+    row_number_atlas();
+    menu.push_back({{"missions"}});
+    hidden(); // No input, black menu page or item timer with an unusable decoded atlas.
+    menu.pop_back();
+    std::fill_n(pixels, 256 * 256, 0xff000000u);
     software = 1;
-    atlas.texture = &pixel;
     atlas.pixels = nullptr;
     hidden(); // Software cannot use the GPU texture alone.
 
@@ -144,15 +170,22 @@ static void font_availability() {
     software = 0;
     frame(visible, 0, true); // The GPU texture supplies ordinary glyphs without a CPU copy.
     assert(items.front().until > Clock::now());
-    atlas.pixels = &pixel;
+    atlas.pixels = pixels;
+    row_number_atlas();
+    step("");
+    assert(font_missing_since);
+    *font_missing_since -= 6s;
+    items.front().until -= 6s; // The font has been missing longer than the item's five visible seconds.
+    std::fill_n(pixels, 256 * 256, 0xff000000u);
     atlas.width = 128;
     frame(visible, 0, true); // A usable stock atlas need not have the mask's source dimensions.
+    assert(items.front().until > Clock::now());
     atlas.width = 256;
     atlas.texture = nullptr;
     software = 1;
     frame(visible); // A CPU-only software atlas can supply the mask.
     software = 0;
-    atlas.texture = &pixel;
+    atlas.texture = pixels;
     paused = 0;
     menu.clear();
 }
@@ -241,7 +274,10 @@ static void dialogue() {
     world.npc_dialogue.shop = true;
     atlas.texture = nullptr;
     step(""); // Leave the native subtitle uncovered when the stock HUD font is missing.
-    atlas.texture = &pixel;
+    atlas.texture = pixels;
+    row_number_atlas();
+    step(""); // The native Hamm subtitle remains uncovered.
+    std::fill_n(pixels, 256 * 256, 0xff000000u);
     for (int pausing : {0, 1}) {
         paused = pausing; // The frame that enters pause still has the native box under the page.
         frame(expected, 112);
@@ -392,12 +428,48 @@ static void menu_layout() {
     paused = 0;
 }
 
+static void hud_layout(const Game& game) {
+    std::string reason;
+    for (float scale : {1.0f, 0.75f, 4.0f / 7}) {
+        assert(install_overlay(game, reason));
+        native_hud_width = scale;
+        available_sprites = 0;
+        measure_overlay_hud(); // A full queue can be sampled on a later frame.
+        assert(hud_width == 0);
+        available_sprites = 1;
+        int before = measurements;
+        measure_overlay_hud();
+        measure_overlay_hud();
+        assert(measurements == before + 1 && available_sprites == 1 && queue_head == &native_sprite);
+
+        notices = items = {};
+        paused = 1;
+        post(OverlayCategory::system, "ab");
+        menu = {{{"a b"}}};
+        step("abab");
+        assert(positions[0].first == int(16 * scale) && positions[1].first == int(24 * scale));
+        assert(positions[2].first == int(256 - 12 * scale) && positions[3].first == int(256 + 4 * scale));
+        menu.push_back({{"a"}});
+        frame({{"ababa"}}, 256);
+        assert(positions.back().first == int(256 - 4 * scale));
+        menu.clear();
+        paused = 0;
+        subtitle = 1;
+        world.npc_dialogue.shop = true;
+        world.npc_dialogue.file = file;
+        frame({{"my shop is empty! you keep your 0 coins. 0 of 0 claimed. press jump to continue."}}, 70);
+        assert(positions.front() == std::make_pair(int(16 * scale), 30));
+        subtitle = 0;
+        world.npc_dialogue = {};
+    }
+}
+
 int check() {
     Game game;
     std::string why;
     assert(install_overlay(game, why));
-    atlas.texture = &pixel;
-    atlas.pixels = &pixel;
+    atlas.texture = pixels;
+    atlas.pixels = pixels;
     atlas.width = atlas.height = 256;
     const char* feed[] = {"", "sent", "got!", "sentgot!"};
     const std::size_t count[] = {0, 1, 1, 2};
@@ -495,6 +567,7 @@ int check() {
     menu_layout();
     subtitle_layout();
     dialogue();
+    hud_layout(game);
     std::cout << "All overlay behavior checks passed.\n";
     return 0;
 }

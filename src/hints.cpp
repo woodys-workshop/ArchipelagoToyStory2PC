@@ -117,6 +117,7 @@ int move_cursor(int cursor, int pressed, std::size_t count) {
 } // namespace
 
 void enable_hints_menu(bool on) { enabled = on; }
+void close_hints_menu() { depth = 0; }
 
 std::vector<HudLine> hints_menu_frame(const Game& game, World& state) {
     if (!enabled || !state.ready || game.at<std::int16_t>("Toy2::g_pauseMenuType") != 0) {

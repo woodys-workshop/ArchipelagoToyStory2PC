@@ -160,6 +160,10 @@ int main() {
     assert(frame(cancel) == 0 && lines == Lines{selected_menu});
     assert(frame(jump) == 0 && (lines == Lines{menu, selected_rex, missions, feed}));
 
+    frame(jump);
+    close_hints_menu(); // The font disappeared on the open Rex page.
+    assert(frame(cancel | jump) == (cancel | jump) && lines == Lines{menu});
+
     // A new pause starts on the first native row. Item Feed is available even without Rex or a mission draw.
     native_row = 0;
     assert(frame(jump) == jump && lines == Lines{menu});

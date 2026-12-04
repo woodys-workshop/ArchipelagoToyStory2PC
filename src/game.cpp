@@ -438,9 +438,14 @@ bool write_code(std::uintptr_t site, const void* bytes, std::size_t size) {
     return true;
 }
 
+const std::uint8_t* original_game_code(std::uintptr_t site, std::size_t size) {
+    if (!inside_text(site, size)) throw std::runtime_error("Missing native game code");
+    return original_text.data() + (site - text_start);
+}
+
 std::uintptr_t original_game_callee(std::uintptr_t site, std::uint8_t* args, std::size_t args_size) {
-    if (!inside_text(site, 5) || args_size > site - text_start) throw std::runtime_error("Missing native game call");
-    const auto* bytes = original_text.data() + (site - text_start);
+    const auto* bytes = original_game_code(site, 5);
+    if (args_size > site - text_start) throw std::runtime_error("Missing native game call arguments");
     if (bytes[0] != 0xe8) throw std::runtime_error("Unrecognized native game call");
     const auto target = site + 5 + operand(bytes + 1);
     if (!inside_text(target, 8) || !original_call({site, target, 0})) throw std::runtime_error("Game call or target changed at RVA " + std::to_string(site - base));

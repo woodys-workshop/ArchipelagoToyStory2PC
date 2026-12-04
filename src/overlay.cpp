@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <deque>
+#include <optional>
 
 namespace ap {
 namespace {
@@ -30,11 +32,14 @@ struct Notice {
 
 constexpr std::size_t shown = 5, limit = 20; // Items drawn at once, and items kept including those that wait.
 std::deque<Notice> items, notices; // Protected by world_mutex. notices holds at most the latest button notice.
+std::optional<Clock::time_point> font_missing_since;
 std::uint64_t feed_revision = 0;
 const Game* native_game;
 void (__cdecl *flush_sprites)();
 struct UV { float u, v; };
 void (__cdecl *queue_sprite)(float, float, float, float, const UV*, const UV*, int, std::uint32_t, int);
+struct QueuedSprite { std::byte fields[0x40]; float width; };
+float hud_width = 0; // Fraction of the render width occupied by a full-width HUD sprite.
 
 char hud_character(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return static_cast<char>(c - 'A' + 'a');
@@ -167,18 +172,19 @@ std::uint32_t tint(HudColor color) {
     }
 }
 
-void draw_line(const Row& line, int x, int y, const OverlayFont& font, int& mask) {
+void draw_line(const Row& line, float anchor, int x, int y, const OverlayFont& font, int& mask) {
+    const float unit = (hud_width > 0 ? hud_width : 1.0f) / 512;
     for (const auto& glyph : line) {
         auto tile = glyphs.find(glyph.c);
         if (tile != glyphs.npos) {
-            if (glyph.color != HudColor::stock && mask < 0) mask = overlay_mask_texture(*native_game, font.mask_pixels);
+            if (glyph.color != HudColor::stock && mask < 0) mask = overlay_mask_texture(*native_game, font);
             const bool colored = glyph.color != HudColor::stock && mask > 0;
-            // The mask contains the 64x64 Latin alphabet block from the 256x256 stock atlas.
+            // UVs use the stock atlas's 256x256 coordinates or the mask's logical 64x64 alphabet block.
             int u = (colored ? 0 : 128) + 8 * static_cast<int>(tile % 8);
             int v = (colored ? 0 : 64) + 8 * static_cast<int>(tile / 8);
             float size = colored ? 64.0f : 256.0f;
             UV first{u / size, v / size}, last{(u + 8) / size, (v + 8) / size};
-            queue_sprite(x / 512.0f, y / 256.0f, 8 / 512.0f, 8 / 256.0f, &first, &last,
+            queue_sprite(anchor + x * unit, y / 256.0f, 8 * unit, 8 / 256.0f, &first, &last,
                          colored ? mask : font.texture, colored ? tint(glyph.color) : 0xffffffff, 0xc40);
         }
         x += 8;
@@ -187,9 +193,25 @@ void draw_line(const Row& line, int x, int y, const OverlayFont& font, int& mask
 
 void __cdecl draw_and_flush() {
     const auto font = overlay_font(*native_game);
+    if (!font.texture) {
+        if (!font_missing_since) font_missing_since = Clock::now();
+        close_hints_menu();
+        flush_sprites();
+        return;
+    }
+    if (font_missing_since) {
+        const auto hidden = Clock::now() - *font_missing_since;
+        font_missing_since.reset();
+        std::lock_guard lock(world_mutex);
+        for (auto* queue : {&notices, &items}) {
+            for (auto& entry : *queue) {
+                if (entry.until != Clock::time_point::max()) entry.until += hidden;
+            }
+        }
+    }
     int mask = -1; // Resolve once, on the first colored glyph of this frame.
     std::vector<HudLine> menu;
-    if (font.texture && native_game->at<std::int16_t>("Toy2::g_isPaused") && save_binding_ready()) {
+    if (native_game->at<std::int16_t>("Toy2::g_isPaused") && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
         menu = hints_menu_frame(*native_game, world);
     }
@@ -198,14 +220,14 @@ void __cdecl draw_and_flush() {
     if (page_open) flush_sprites();
     int black = page_open ? 256 : 0; // The screen is black from its top edge down to this y.
     Page page;
-    if (font.texture && visible_message(page)) {
+    if (visible_message(page)) {
         int y = page.message_y;
         // The game's sprite list draws in reverse insertion order. Put the offer above its native subtitle box.
         if (page.shop) flush_sprites();
         for (const auto& entry : page.entries) {
             for (const auto& line : entry.lines) {
                 if (line.empty()) continue;
-                draw_line(line, 16, y, font, mask);
+                draw_line(line, 0, 16, y, font, mask);
                 y += 10;
             }
         }
@@ -214,13 +236,30 @@ void __cdecl draw_and_flush() {
     int y = page_open ? 100 - 5 * static_cast<int>(menu.size()) : 157;
     for (const auto& spans : menu) {
         const auto line = hud_row(spans, true);
-        draw_line(line, 256 - 4 * static_cast<int>(line.size()), y, font, mask);
+        draw_line(line, 0.5f, -4 * static_cast<int>(line.size()), y, font, mask);
         y += 10;
     }
     UV first{0, 0}, last{1, 1};
     if (black) queue_sprite(0, 0, 1, black / 256.0f, &first, &last, 0, 0xff000000, 0xc40); // Queued last, so drawn first.
     flush_sprites();
 }
+}
+
+void measure_overlay_hud() {
+    if (hud_width > 0) return;
+    auto& available = native_game->at<int>("Renderer::Sprite::g_spriteBuffer2DCount");
+    if (available <= 0) return;
+    auto& head = native_game->at<const QueuedSprite*>("Renderer::Sprite::g_queued2DSprite");
+    const auto* previous = head;
+    const int count = available;
+    // Sample the native HUD transform and return the zero-height sprite's slot before scene rendering.
+    const UV uv{};
+    queue_sprite(0, 0, 1, 0, &uv, &uv, 0, 0, 0xc40);
+    if (head && head != previous && available == count - 1) {
+        hud_width = head->width;
+        head = previous;
+        available = count;
+    }
 }
 
 HudColor item_color(int flags) {
@@ -276,6 +315,7 @@ bool queue_overlay(const World& state, OverlayCategory category, const HudLine& 
 bool install_overlay(const Game& game, std::string& reason) {
     const auto render = game.address("Toy2::RenderGame");
     native_game = &game;
+    hud_width = 0;
     flush_sprites = reinterpret_cast<decltype(flush_sprites)>(game.address("Renderer::Sprite::DrawQueuedSprite"));
     queue_sprite = reinterpret_cast<decltype(queue_sprite)>(game.address("Renderer::Sprite::Queue2DSprite"));
     return register_game_call(render + 0x985, flush_sprites, draw_and_flush, reason);

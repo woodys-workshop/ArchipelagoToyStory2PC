@@ -5,6 +5,7 @@
 namespace ap {
 // The [Client] HintsMenu setting. Call before the hooks are installed.
 void enable_hints_menu(bool enabled);
+void close_hints_menu();
 
 std::vector<HudLine> mission_table(const World& state);
 

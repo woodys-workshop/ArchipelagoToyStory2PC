@@ -17,6 +17,7 @@ HudColor item_color(int flags);
 
 // Stage the gameplay sprite-flush hook on the game thread during install_frames.
 bool install_overlay(const Game& game, std::string& reason);
+void measure_overlay_hud(); // Call on return from native RenderHUD, while its sprite layout is active.
 
 // Call with world_mutex held. A pending choice takes precedence over the stored preference and slot default.
 int feed_mode(const World& state);
