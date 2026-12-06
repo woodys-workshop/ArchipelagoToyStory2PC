@@ -32,6 +32,7 @@ std::string client_command(World&, std::string_view text, std::vector<std::strin
     }
     if (text == "offline line") return "Room offline.";
     if (text == "full queue line") return "The send queue is full.";
+    if (text == "failing line") throw std::runtime_error("no such key");
     assert(text == " room draft 1 ");
     return {};
 }
@@ -120,7 +121,7 @@ static void check_panel(HWND window) {
     assert(opened == 0);
     check_links(edit);
 
-    for (const wchar_t* rejected : {L"offline line", L"full queue line"}) {
+    for (const wchar_t* rejected : {L"offline line", L"full queue line", L"failing line"}) {
         SetWindowTextW(input, rejected);
         SendMessageW(window, WM_COMMAND, IDOK, 0);
         wchar_t draft[32]{};
@@ -141,6 +142,7 @@ static void check_panel(HWND window) {
     std::ifstream saved(file.path, std::ios::binary);
     std::string disk((std::istreambuf_iterator<char>(saved)), {});
     assert(disk.find("  [video A] https://media.example/v?id=[redacted]&start=4\n") != disk.npos);
+    assert(disk.find("Command failed: no such key\n") != disk.npos);
     assert(disk.find("[video[redacted]example/path\n") != disk.npos);
     assert(disk.find('1', disk.find('\n')) == disk.npos);
     saved.close();

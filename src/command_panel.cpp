@@ -105,9 +105,11 @@ void submit(HWND window) {
     const std::string_view text(utf8, bytes);
     std::string reply;
     std::vector<std::string> links;
-    {
+    try {
         std::lock_guard lock(world_mutex);
         reply = client_command(world, text, links);
+    } catch (const std::exception& e) {
+        reply = std::string("Command failed: ") + e.what();
     }
     std::string_view lines(reply);
     while (!lines.empty()) {
