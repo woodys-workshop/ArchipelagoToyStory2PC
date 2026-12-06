@@ -1,6 +1,6 @@
 """Build static x86 libcurl (Schannel, WebSockets) and zlib into build/curl/ and build/zlib/."""
 
-from dataclasses import dataclass
+from collections import namedtuple
 import hashlib
 from http.client import HTTPException
 import io
@@ -17,12 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SYSTEM_LIBS = ("ws2_32.lib", "iphlpapi.lib", "bcrypt.lib", "advapi32.lib", "crypt32.lib", "secur32.lib")
 
 
-@dataclass(frozen=True)
-class SourceZip:
-    prefix: Path
-    directory: str
-    url: str
-    sha256: str
+SourceZip = namedtuple("SourceZip", "prefix directory url sha256")
 
 
 # Published digest: https://github.com/curl/curl/releases/tag/curl-8_23_0
@@ -63,7 +58,7 @@ def prepare_source(archive, release):
     return source
 
 
-def build_static(release, target, options, sdk, jobs, archive):
+def build_static(release, options, sdk, jobs, archive):
     cflags = "/Brepro /utf-8"
     if sdk is None:
         if os.environ.get("VSCMD_ARG_TGT_ARCH", "").lower() != "x86":
@@ -92,10 +87,9 @@ def build_static(release, target, options, sdk, jobs, archive):
                     "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release",
                     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", f"-DCMAKE_INSTALL_PREFIX={release.prefix}",
                     "-DCMAKE_INSTALL_MESSAGE=NEVER", *options], check=True)
-    subprocess.run(["cmake", "--build", build, "--target", target, "--parallel", str(jobs)], check=True)
     env = os.environ.copy()
     env.pop("DESTDIR", None)  # Install into the dependency's private prefix.
-    subprocess.run(["cmake", "--install", build], env=env, check=True)
+    subprocess.run(["cmake", "--build", build, "--target", "install", "--parallel", str(jobs)], env=env, check=True)
 
 
 def build_curl(sdk, jobs, archive):
@@ -112,11 +106,11 @@ def build_curl(sdk, jobs, archive):
                "-DCURL_TARGET_WINDOWS_VERSION=0x0602", "-DCURL_DISABLE_WEBSOCKETS=OFF",
                "-DCMAKE_UNITY_BUILD=ON", "-DCURL_DROP_UNUSED=ON",
                *(f"-DCURL_DISABLE_{name}=ON" for name in disabled), *(f"-D{name}=OFF" for name in off)]
-    build_static(CURL, "libcurl_static", options, sdk, jobs, archive)
+    build_static(CURL, options, sdk, jobs, archive)
     return CURL.prefix / "include", CURL.prefix / "lib/libcurl.lib"
 
 
 def build_zlib(sdk, jobs, archive):
     options = ["-DZLIB_BUILD_STATIC=ON", "-DZLIB_BUILD_SHARED=OFF", "-DZLIB_BUILD_TESTING=OFF"]
-    build_static(ZLIB, "zlibstatic", options, sdk, jobs, archive)
+    build_static(ZLIB, options, sdk, jobs, archive)
     return ZLIB.prefix / "include", ZLIB.prefix / "lib/libzs.lib"

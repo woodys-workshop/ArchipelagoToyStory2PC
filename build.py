@@ -50,11 +50,6 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
     def run(*command):
         subprocess.run(command, cwd=work, check=True)
 
-    def compile_source(source):
-        obj = source.stem + "_test.obj"
-        run(*compiler, "/UNDEBUG", "/c", source, f"/Fo{obj}")
-        return obj
-
     prefix = work / "wineprefix"
     runner = [] if os.name == "nt" else ["wine"]
     env = None
@@ -63,10 +58,6 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
         env["WINEPREFIX"] = str(prefix)
         overrides = env.get("WINEDLLOVERRIDES", "")
         env["WINEDLLOVERRIDES"] = (overrides + ";" if overrides else "") + "winemenubuilder.exe=d"
-
-    def execute(name, *args):
-        print(f"Win32: {name}", flush=True)
-        subprocess.run([*runner, work / f"{name}.exe", *args], cwd=work, env=env, check=True, timeout=60)
 
     tests = ROOT / "tests"
     fixture = tests / "fixtures/slot-data.json"
@@ -81,11 +72,15 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
         "startup": [obj for obj in compiled if obj.stem != "game"],
     }
     try:
+        if runner:
+            subprocess.run([*runner, "wineboot"], env=env, check=True, timeout=600)  # Create the prefix outside a test's limit.
         for name, inputs in programs.items():
-            test = compile_source(tests / f"{name}.cpp")
+            test = f"{name}_test.obj"
+            run(*compiler, "/UNDEBUG", "/c", tests / f"{name}.cpp", f"/Fo{test}")
             run(*linker, "/subsystem:console", f"/out:{name}.exe", test, *inputs, *libraries)
             args = [fixture.name] if name == "network" else []
-            execute(name, *args)
+            print(f"Win32: {name}", flush=True)
+            subprocess.run([*runner, work / f"{name}.exe", *args], cwd=work, env=env, check=True, timeout=60)
     finally:
         if env is not None and prefix.is_dir():
             subprocess.run([env.get("WINESERVER", "wineserver"), "-k"], env=env)

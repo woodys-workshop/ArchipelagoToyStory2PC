@@ -25,55 +25,38 @@ def run_tests(work, cxx, apworld):
     def run(*command):
         subprocess.run(command, cwd=work, env=env, check=True)
 
-    def cpp(name, *units, flags=(), libs=(), args=()):
-        print(f"  {name}", flush=True)
-        binary = work / name
-        sources = [ROOT / "src" / (unit + ".cpp") for unit in units]
-        run(cxx, "-std=c++17", "-pthread", "-UNDEBUG", "-I", ROOT / "third_party", *flags,
-            TESTS / (name + ".cpp"), *sources, *libs, "-o", binary)
-        run(binary, *args)
+    flags = ["-std=c++17", "-pthread", "-UNDEBUG", "-D__cdecl=", "-I", ROOT / "third_party",
+             "-I", work if apworld else TESTS / "fixtures"]
 
     print("Python: unit tests", flush=True)
     run(sys.executable, "-m", "unittest", "discover", "-s", TESTS)
 
-    data_include = ["-I", work if apworld else TESTS / "fixtures"]
     if apworld:
         print("APWorld contract: options, item and location IDs, and room fixtures", flush=True)
         run(sys.executable, TESTS / "contract.py", apworld)
         generate_headers(work, None, apworld)
 
-    print("C++: WebSocket frames and per-message compression", flush=True)
-    cpp("websocket_frames")
-    cpp("permessage_deflate", "permessage_deflate", libs=["-lz"])
-    print("C++: slot validation and profile persistence", flush=True)
-    cpp("slot", "slot", args=[TESTS / "fixtures/slot-data.json"])
-    cpp("state", "state")
-    print("C++: F8 room commands", flush=True)
-    cpp("commands", "commands", "state", "missions", "skip_videos", flags=data_include)
-    print("C++ mock gameplay: missions, overlay, hints menu and extra buttons", flush=True)
-    cpp("missions", "missions", "state")
-    cpp("overlay", flags=["-D__cdecl="])
-    cpp("hints", "missions", "state")
-    cpp("extra_buttons")
-    print("C++ mock gameplay: one-shot claims, coin bundles and life pickups", flush=True)
-    cpp("moves", "state", "missions", flags=["-D__cdecl="])
-    cpp("coins", "state", "missions")
-    cpp("collectibles", "state", "missions")
-    print("C++ mock gameplay: save binding and level selector", flush=True)
-    cpp("progress", "state", "missions", "souls", flags=data_include)
+    # Each test links the client units it does not mock.
+    units = ["permessage_deflate", "slot", "state", "commands", "missions", "skip_videos", "souls"]
+    for unit in units:
+        print(f"C++: src/{unit}.cpp", flush=True)
+        run(cxx, *flags, "-c", ROOT / "src" / (unit + ".cpp"), "-o", unit + ".o")
+    run("ar", "rcs", "client.a", *(unit + ".o" for unit in units))
 
+    tests = ["websocket_frames", "permessage_deflate", "slot", "state", "commands", "missions", "overlay", "hints",
+             "extra_buttons", "moves", "coins", "collectibles", "progress"]
     if apworld:
-        print("C++ mock gameplay: Souls and Rex placements", flush=True)
-        cpp("souls", "souls", "state", "missions", flags=data_include)
-    else:
+        tests.append("souls")
+    for name in tests:
+        print(f"C++: {name}", flush=True)
+        run(cxx, *flags, TESTS / (name + ".cpp"), "client.a", "-lz", "-o", work / name)
+        run(work / name, TESTS / "fixtures/slot-data.json")
+    if not apworld:
         print("F8 commands used the bundled route fixture. Supply --apworld PATH for the APWorld contract and Souls/Rex checks.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Add --win32-tests to the build.py command to run tests/config.cpp (INI), tests/network.cpp (room worker), "
-        "tests/startup.cpp (hook installation), tests/video_panel.cpp (F8 window), tests/overlay_font.cpp (HUD font masks) "
-        "and tests/state.cpp (also run on POSIX). tests/soul_regions.py checks original regional executables against their symbol tables."))
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"),
                         help="host GCC or Clang executable (default: $CXX or c++)")
     parser.add_argument("--apworld", type=Path,

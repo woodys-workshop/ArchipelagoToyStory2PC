@@ -261,9 +261,7 @@ def check_packets(packets, keys, package, fixed, coins):
     item_ids = package["item_name_to_id"]
     omitted = []
     for packet in packets:
-        if packet["cmd"] == "RoomInfo":
-            omitted = []
-        elif packet["cmd"] == "Connected":
+        if packet["cmd"] == "Connected":
             omitted = []
             if "slot_info" in packet and packet["slot_info"][str(packet["slot"])]["game"] != GAME:
                 continue
