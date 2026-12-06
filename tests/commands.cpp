@@ -331,7 +331,7 @@ int main() {
     for (auto notice : {"ToyStory2AP (MIT): TOYSTORY2AP_LICENSE", "libcurl: CURL_LICENSE", "nlohmann/json: NLOHMANN_JSON_LICENSE", "zlib: ZLIB_LICENSE"})
         assert(has(licenses, notice));
     assert(has(run("/received"), "needs a connected"));
-    assert(!has(run("/skipvideos"), "Downloading"));
+    assert(has(run("/skipvideos"), "Check ToyStory2AP.ini"));
     assert(has(run("/skipvideos refresh"), "Check ToyStory2AP.ini"));
     assert(has(run("!players"), "not sent"));
     assert(has(run("/unsupported"), "Unknown"));

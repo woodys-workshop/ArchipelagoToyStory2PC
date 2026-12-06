@@ -126,6 +126,7 @@ Tab parse_tab(std::string_view text) {
 }
 
 std::string status() { // caller holds mutex
+    if (cache.empty()) return "Skip videos are unavailable. Check ToyStory2AP.ini and restart the game.";
     if (!sheet) {
         if (running) return "Downloading the skip-video sheet. Run /skipvideos again in a moment.";
         return last_error + ". Use /skipvideos refresh to retry.";
@@ -246,7 +247,7 @@ void load_cache(const std::filesystem::path& directory) {
 
 std::string refresh(bool manual) {
     std::lock_guard lock(mutex);
-    if (cache.empty()) return "Skip videos are unavailable. Check ToyStory2AP.ini and restart the game.";
+    if (cache.empty()) return status();
     if (!manual && started) return {};
     if (running) return status();
     started = running = true;
