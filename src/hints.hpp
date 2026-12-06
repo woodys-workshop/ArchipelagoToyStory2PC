@@ -7,7 +7,6 @@ namespace ap {
 void enable_hints_menu(bool enabled);
 void close_hints_menu();
 
-// Call once per paused frame on the game thread with world_mutex held, after the game samples the buttons and
-// before its pause menu reads them. Returns the text to draw: the row under the native menu, or a page, title first.
+// Call once per paused frame, world_mutex held, after the game samples the buttons and before its menu reads them.
 std::vector<HudLine> hints_menu_frame(const Game& game, World& state);
 }

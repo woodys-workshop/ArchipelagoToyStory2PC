@@ -16,7 +16,6 @@ private:
 // Class-only offers hide the randomized item name even when a private scout returns it.
 bool reveal_npc_item(const World& state, std::string_view location);
 
-// Records the scene and its tracker tab, and queues the Mission Star of every checked mission.
-// Requires a ready world. The level selector runs outside gameplay frames; pass its native file number (16) there.
+// Also records the scene and queues the Mission Star of every checked mission. Requires a ready world.
 void publish_tracker_tab(World& state, int file);
 }

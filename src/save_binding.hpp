@@ -3,7 +3,6 @@
 #include "api.hpp"
 
 namespace ap {
-// Stage the profile's native slot redirects on the game thread.
 bool install_save_binding(const Game& game, std::string& reason);
 
 // The title browser only allows saving when native progress belongs to the claimed game.

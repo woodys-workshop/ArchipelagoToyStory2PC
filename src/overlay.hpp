@@ -11,7 +11,6 @@ struct HudSpan { std::string text; HudColor color = HudColor::stock; };
 using HudLine = std::vector<HudSpan>;
 HudColor item_color(int flags);
 
-// Stage the gameplay sprite-flush hook on the game thread during install_frames.
 bool install_overlay(const Game& game, std::string& reason);
 void measure_overlay_hud(); // Call on return from native RenderHUD, while its sprite layout is active.
 
@@ -24,6 +23,6 @@ void reset_item_feed(); // Discard queued items and invalidate delayed deliverie
 // Read only with world_mutex held.
 std::uint64_t item_feed_revision();
 
-// Call with world_mutex held. System notices bypass item filtering. Returns true if the entry was queued.
+// Call with world_mutex held. System notices bypass item filtering.
 bool queue_overlay(const World& state, OverlayCategory category, const HudLine& text);
 }

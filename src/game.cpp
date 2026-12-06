@@ -28,8 +28,7 @@ std::uintptr_t base, text_start;
 std::vector<unsigned char> original_text;
 Game* installed_game = nullptr;
 
-// All callers have a verified file hash. Apply its HIGHLOW relocations to the saved code
-// so comparing function entries works at the loaded base as well as the preferred one.
+// The file's hash is verified. Relocate the saved code so it matches the loaded code at any base.
 void remember_text(const std::vector<unsigned char>& file, const IMAGE_NT_HEADERS32& pe) {
     const auto& opt = pe.OptionalHeader;
     const auto* sections = IMAGE_FIRST_SECTION(&pe);
@@ -510,8 +509,7 @@ bool set_game_hooks(GameHooks wanted, std::string& reason) {
 bool save_binding_ready() { return active_hooks.load() != GameHooks::none; }
 
 bool install_frames(Game& game, std::string& reason, unsigned wait_ms) {
-    // BuildWindow registers the Toy2 class on the thread that calls Run. Wait only for
-    // that window at startup; every subsequent update comes from the game's own call site.
+    // BuildWindow registers the Toy2 class on the thread that calls Run, where the hooks must be installed.
     HWND window = nullptr;
     DWORD thread = 0;
     auto deadline = GetTickCount64() + wait_ms;
@@ -535,8 +533,7 @@ bool install_frames(Game& game, std::string& reason, unsigned wait_ms) {
         installation.window = window;
         installation.pending = &game;
     }
-    // WinMain creates Toy2 before initializing audio and video. Its thread can go
-    // without pumping messages during that work. Keep one request until the startup deadline.
+    // WinMain creates Toy2, then sets up audio and video without pumping messages. Wait until the deadline.
     DWORD error = ERROR_TIMEOUT;
     LRESULT sent = 0;
     const auto now = GetTickCount64();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the offline host regressions with Python 3.10+, a POSIX C++17 compiler and zlib."""
+"""Run the offline host regressions with Python 3.10+, a POSIX C++17 compiler, ar and zlib."""
 
 import argparse
 import os

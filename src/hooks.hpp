@@ -37,7 +37,6 @@ template<class T> struct ScopedValue {
     ~ScopedValue() { setting = original; }
 };
 
-// register_game_call for a native function given by address or pointer and a replacement function.
 template<class Original, class Replacement>
 bool register_game_call(std::uintptr_t site, Original original, Replacement* replacement, std::string& reason) {
     return register_game_call(site, reinterpret_cast<std::uintptr_t>(original),

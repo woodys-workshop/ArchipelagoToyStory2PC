@@ -1,4 +1,4 @@
-"""Export route rules, soul requirements and video sheet data from the TS2 APWorld."""
+"""Export route rules, Rex area names, soul requirements and video sheet data from the TS2 APWorld."""
 
 import ast
 import json

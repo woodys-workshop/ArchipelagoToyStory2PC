@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE.parent / "tools"))
 from apworld import open_apworld
 
 GAME = "Toy Story 2"
-# The client checks these values when it receives a room's DataPackage.
+# The client requires this checksum in RoomInfo and this hash of the DataPackage's name/ID maps.
 PACKAGE_CHECKSUM, CATALOG_HASH = re.findall(r'^constexpr char (?:checksum|catalog_hash)\[\] = "(\w+)";',
                                             (HERE.parent / "src/network.cpp").read_text(encoding="utf-8"), re.M)
 MISSION_CATEGORIES = ("race", "hamm", "boss", "hidden", "missing_toys", "potato_head")

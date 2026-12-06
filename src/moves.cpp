@@ -188,9 +188,8 @@ void __cdecl boss_clear_screen() {
     const int file = native_game->file();
     if (file > 0 && file < 15 && file % 3 == 0 && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
-        // Run samples this watched byte when the results screen returns.
-        // An armed trap must reach the native movie call even on a repeat boss victory.
         const int id = native_game->at<short>("Toy2::g_levelIndex") + 1;
+        // Run skips the movie call when this byte is set. An armed trap must play even on a repeat boss victory.
         if (world.ready && id == next_trap_movie) watched_movies()[id] = 0;
         // Quick Loads skips the screen. Run still records the victory and handles the boss movie.
         skip = world.ready && quick_loads_enabled(world) && !movie_trap_pending(world);
@@ -214,8 +213,7 @@ bool movie_calls(const Game& game, std::string& reason) {
     for (auto off : offsets) {
         if (!register_game_call(run + off, target, &play_movie, reason)) return false;
     }
-    // The localized results routine is unnamed in several symbol tables. Resolve it from Run's
-    // call immediately before its checked story-index and watched-byte loads.
+    // The localized results routine is unnamed in several symbol tables. Resolve it from Run's call.
     auto clear = reinterpret_cast<const std::uint8_t*>(run + 0x533);
     const auto delta = operand(clear + 1), index = operand(clear + 8), flags = operand(clear + 16);
     if (clear[0] != 0xe8 || std::memcmp(clear + 5, "\x0f\xbf\x05", 3) || std::memcmp(clear + 12, "\x33\xd2\x8a\x90", 4) ||
@@ -412,7 +410,6 @@ void sound_effects(Game& game, World& state, int dt) {
     }
 }
 
-// Never Game Over: a death on the last life restores five lives and returns Buzz to the map.
 bool rescue_last_life(Game& game, const World& state, Buzz& buzz, int cap) {
     if (buzz.lives != 0 || !state.option("never_game_over")) return false;
     buzz.lives = 5;

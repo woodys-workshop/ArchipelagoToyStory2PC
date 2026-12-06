@@ -29,7 +29,6 @@ inline bool in_range(const Json& value, Id low, Id high) {
     return value.is_number_integer() && value.get<Id>() >= low && value.get<Id>() <= high;
 }
 
-// Parse JSON with bounded nesting and size.
 inline Json parse_json(std::string_view text) {
     std::size_t nodes = 0;
     return Json::parse(text, [&](int depth, Json::parse_event_t, Json&) {
@@ -200,9 +199,8 @@ void moves_frame(Game&, World&, bool after);
 void extras_frame(Game&, World&, bool after);
 void souls_frame(Game&, World&, bool after);
 void missions_frame(Game&, World&, bool after);
-// Register the ten toy removals, the contact classifier and the level-entry geometry call.
+
 bool install_collectible_hooks(Game&, std::string& reason);
-// Register coin drop, dialogue and sound calls before gameplay starts.
 bool install_coin_hooks(Game&, std::string& reason);
 void prepare_coin_hud();
 bool install_extras(const Game&, std::string& reason);

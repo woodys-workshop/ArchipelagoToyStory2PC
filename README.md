@@ -33,9 +33,9 @@ Outputs are `build/scripts/ToyStory2AP.asi` and `build/ToyStory2AP.zip`.
 
 ## Tests
 
-On a POSIX host with Python 3.10+, a C++17 compiler and zlib development headers and library, run `python3 tests/run.py`. The offline suite uses bundled fixtures and needs no game, room or Windows SDK. Run `python3 tests/run.py --apworld toystory2.apworld` to check the APWorld contract, generate the command route table and test level selection, Souls and Rex placements against that archive.
+On a POSIX host with Python 3.10+, a C++17 compiler, `ar` and zlib development headers and library, run `python3 tests/run.py`. The offline suite uses bundled fixtures and needs no game, room or Windows SDK. Run `python3 tests/run.py --apworld toystory2.apworld` to also check the APWorld contract and test the command routes, Souls and Rex placements generated from that archive.
 
-Separate Win32 tests cover [INI parsing](tests/config.cpp), the [room worker](tests/network.cpp), [hook installation](tests/startup.cpp) and the [command window](tests/video_panel.cpp).
+Add `--win32-tests` to the build command to run the Win32 tests: [INI parsing](tests/config.cpp), the [room worker](tests/network.cpp), [hook installation](tests/startup.cpp), the [command window](tests/video_panel.cpp), the [HUD font mask](tests/overlay_font.cpp) and [profile persistence](tests/state.cpp).
 
 ## Checking APWorld changes
 

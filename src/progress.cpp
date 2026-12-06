@@ -75,7 +75,7 @@ std::string location(int file, const char* objective) {
     return std::string(level_name(file)) + " - " + objective;
 }
 
-// The save's token bytes only drive what the game shows as collected. They never pay an AP gate.
+// A set token bit shows as collected, and progress_frame checks a bit only when it appears. The bytes never pay an AP gate.
 void restore_map_progress(Game& game, const World& state) {
     for (int file : story_files) {
         if (file % 3 == 0) {

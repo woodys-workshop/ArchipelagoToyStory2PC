@@ -20,7 +20,3 @@ With `rexsanity` enabled, the client checks one location per regular level when 
 `/explain` uses the selected spot's route requirements but withholds its area name and videos until the level's `rex_hints` entry matches that spot.
 
 The build reads the 50 placement records from the matching APWorld with [tools/convert-rex.py](../tools/convert-rex.py) and their area names with [tools/convert-routes.py](../tools/convert-routes.py), and embeds them in the ASI. In Hide 'n Seek, `rex_spots` maps each of the ten regular level names to a spot number from 1 to 5; otherwise it is empty. The PC game supplies Rex and the level's dialogue camera path. The client moves a copy of that path for his conversation. On the Elevator Hop lift and Tarmac Trouble plane, both Rex and the camera follow the moving platform; the plane can also turn.
-
-## Checking actors and placements
-
-From the repository root, `python3 tests/run.py --apworld /path/to/toystory2.apworld` generates the placement table and runs the [Souls and Rex tests](../tests/souls.cpp) against isolated game state. For the native hook sites, [tests/soul_regions.py](../tests/soul_regions.py) checks the call instructions, actor handling, arena state and Rex dialogue arguments in all supported original executables. See [Regenerate regional addresses](symbols.md#regenerate-regional-addresses) for the command and inputs.

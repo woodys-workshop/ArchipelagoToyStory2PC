@@ -12,13 +12,12 @@ namespace {
 namespace fs = std::filesystem;
 using namespace ap;
 
-// A receipt's location can belong to a different game's slot.
 constexpr Id race = 1966212167, hidden = 1966212168, crib_life = 1966212177;
 constexpr Id laser = 0x75320000, token = laser + 45, life = laser + 61;
 constexpr const char* race_name = "Andy's House - Race Token";
 constexpr const char* hidden_name = "Andy's House - Hidden Token";
 constexpr const char* inactive = "Andy's House - Life - Crib";
-const Receipt starting{laser, -2, 0, 0}, gift{life, 81000, 2, 0};
+const Receipt starting{laser, -2, 0, 0}, gift{life, 81000, 2, 0}; // 81000 is a location in another game's slot.
 
 Json committed_local;
 std::size_t commits = 0;
