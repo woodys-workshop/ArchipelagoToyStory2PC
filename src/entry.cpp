@@ -81,8 +81,8 @@ void start(HMODULE module) {
 DWORD WINAPI worker(void* module) {
     try {
         start(static_cast<HMODULE>(module));
-    } catch (...) {
-        log("Archipelago startup stopped: unexpected error.");
+    } catch (const std::exception& e) {
+        log(std::string("Archipelago startup stopped: ") + e.what());
     }
     return 0;
 }
