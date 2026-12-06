@@ -1,6 +1,5 @@
 #include "state.hpp"
 #include "coin_map.hpp"
-#include "missions.hpp"
 #include "moves.hpp"
 
 #include <algorithm>
@@ -391,8 +390,6 @@ bool World::checked(std::string_view name) const {
 }
 
 void World::check(std::string_view name) {
-    if (!ready) return;
-    mission_event(*this, name);
     if (const auto it = locations.find(name); it != locations.end()) check(it->second);
 }
 
@@ -418,19 +415,6 @@ bool World::scout(const std::vector<Id>& ids, int hint_mode) {
     }
     if (outgoing.size() >= max_packets) return false;
     outgoing.push_back({{"cmd", "LocationScouts"}, {"locations", locations}, {"create_as_hint", hint_mode}});
-    return true;
-}
-
-bool World::publish(std::string key, Json value) {
-    if (!ready || !online) return false;
-    for (auto& packet : outgoing) {
-        if (packet.at("cmd") != "Set" || packet.at("key") != key) continue;
-        packet.at("operations").at(0).at("value") = std::move(value);
-        return true;
-    }
-    if (outgoing.size() >= max_packets) return false;
-    outgoing.push_back({{"cmd", "Set"}, {"key", std::move(key)}, {"default", ""}, {"want_reply", false},
-                        {"operations", Json::array({{{"operation", "replace"}, {"value", std::move(value)}}})}});
     return true;
 }
 } // namespace ap

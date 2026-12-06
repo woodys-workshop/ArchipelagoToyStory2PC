@@ -101,6 +101,15 @@ void fit_name(std::string& name, std::size_t limit) {
     if (name.size() > limit) name.replace(limit - 3, name.npos, "...");
 }
 
+// The Star location of the mission on this check, or 0.
+Id mission_star_for_event(const World& state, std::string_view underlying) {
+    for (const auto& tuple : state.options.at("missions")) {
+        const Mission mission(tuple);
+        if (mission.underlying == underlying) return mission.star;
+    }
+    return 0;
+}
+
 void quest_dialogue(NpcDialogue& page, const World& state, const Speakers& scene, bool toy, Talk talk, bool russian) {
     const std::string level(level_name(scene.file));
     const auto name = level + (toy ? " - Missing Toys Token" : std::string(" - Give Potato Head His ") + scene.part);
@@ -278,20 +287,6 @@ bool reveal_npc_item(const World& state, std::string_view location) {
     return true;
 }
 
-Id mission_star_for_event(const World& state, std::string_view underlying) {
-    auto missions = state.options.find("missions");
-    if (missions == state.options.end()) return 0;
-    for (const auto& tuple : *missions) {
-        const Mission mission(tuple);
-        if (mission.underlying == underlying) return mission.star;
-    }
-    return 0;
-}
-
-void mission_event(World& state, std::string_view underlying) {
-    if (const Id star = mission_star_for_event(state, underlying)) state.check(star);
-}
-
 MissionProgress::MissionProgress(const World& state) {
     const auto required = state.options.find("mission_required");
     if (required == state.options.end() || required->empty()) return;
@@ -321,11 +316,8 @@ void publish_tracker_tab(World& state, int file) {
     state.current_file = file;
     // The selector may receive a remote check or reconnect while no gameplay frames are running.
     reconcile_missions(state);
-    if (!state.online) return;
-    std::string_view tab = "Level Select";
-    if (file >= 1 && file <= 15) tab = file % 3 == 0 ? "Bosses" : level_name(file);
-    if (state.tracker_tab == tab) return;
-    if (state.publish("ts2_current_level_" + std::to_string(state.slot), std::string(tab))) state.tracker_tab = tab;
+    state.tracker_tab = "Level Select";
+    if (file >= 1 && file <= 15) state.tracker_tab = file % 3 == 0 ? "Bosses" : level_name(file);
 }
 
 void missions_frame(Game& game, World& state, bool after) {

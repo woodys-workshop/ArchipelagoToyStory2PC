@@ -464,6 +464,9 @@ void room_preferences(Room& room, bool feed_subscribed) {
     sent.clear();
     assert(feed_mode(world) == stored);
 
+    world.tracker_tab = "Bosses"; // The game thread recorded a scene. Each connection publishes it once.
+    tick();
+    assert(take_set() == set_value("ts2_current_level_1", "", "replace", "Bosses"));
     tick();
     assert(feed_mode(world) == 0 && committed_progress().local.at("feed_mode") == 0 && sent.empty());
     set_item_feed(world, 0);
@@ -815,6 +818,7 @@ void handshake(const Config& config, Json options) {
                 receive_messages(login, {{sync_reply(login, writes)}});
                 assert(replay == one && world.online && world.count("1 Life") == 1 && claims() == 1);
                 assert(committed_progress().pending.count(hidden) && world.local.at("pending_feed_mode") == 0);
+                assert(socket.sent[writes + 2][0].at("cmd") == (cold ? "Get" : "Set")); // A new connection publishes the recorded tracker tab again.
             } catch (const std::runtime_error& e) {
                 const std::string_view reason = e.what();
                 assert(replay != one && !world.online && reason.find(cold ? "differs from the journal" : "lost acknowledged checks or item history") != reason.npos);

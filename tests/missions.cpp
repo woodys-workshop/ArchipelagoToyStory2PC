@@ -158,7 +158,8 @@ void checks_and_goal(Game& game) {
     assert(w.pending_ids.empty());
     w.check(race);
     w.check(race);
-    assert((w.pending_ids == std::set<Id>{10, 100})); // The House race queues its check and its star.
+    missions_frame(game, w, true);
+    assert((w.pending_ids == std::set<Id>{10, 100})); // The House race queues its check, and the frame its star.
     assert(w.checked(race) && !w.checked(yard_race));
     assert(MissionProgress(w).missing_stars == 2);
 
@@ -211,35 +212,19 @@ void tracker(Game& game) {
     auto expect = [&](int new_file, const char* tab) {
         current_file = new_file;
         missions_frame(game, w, true);
-        assert(w.outgoing.size() == 1 && w.outgoing[0]["key"] == "ts2_current_level_7");
-        assert(w.outgoing[0]["operations"][0]["value"] == tab);
-        w.outgoing.clear();
+        assert(w.tracker_tab == tab && w.outgoing.empty());
     };
-    current_file = 1;
-    w.outgoing.assign(128, Json{{"cmd", "Say"}});
-    missions_frame(game, w, true);
-    assert(w.tracker_tab.empty());
-    w.outgoing.clear();
     expect(1, house);
-    missions_frame(game, w, true);
-    assert(w.outgoing.empty());
     expect(3, "Bosses");
-    current_file = 15;
-    missions_frame(game, w, true);
-    assert(w.outgoing.empty());
+    expect(15, "Bosses");
     expect(16, "Level Select");
-    w.online = false;
-    missions_frame(game, w, true);
-    assert(w.outgoing.empty());
-    w.online = true;
-    w.tracker_tab.clear(); // A new connection republishes the current tab.
-    expect(16, "Level Select");
+    w.online = false; // The worker publishes the recorded scene when it reconnects.
+    expect(4, yard);
 }
 
 void offers(Game& game) {
     auto w = seed();
     current_file = 1;
-    w.tracker_tab = house;
     w.inventory["Mission Star"] = 5; // The goal can be paid before these NPCs' missions are checked.
     w.options.update(Json{{"missing_toy_reward_hint", 0}, {"potato_head_reward_hint", 1},
                           {"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 0}});
@@ -270,7 +255,6 @@ void offers(Game& game) {
     expect({40}, 0);
     assert(last_text.find("bring back my ^ear^.") != last_text.npos);
     w = seed();
-    w.tracker_tab = house;
     w.options.update(Json{{"potato_head_reward_hint", 1}, {"hamm_checks", 2},
                           {"hamm_shop_items", 3}, {"hamm_shop_hints", 0}});
     w.options["missing_toy_reward_hint"] = 1;
@@ -311,7 +295,6 @@ void offers(Game& game) {
     frame(game, w);
     assert(std::string_view(wrapped) == fallback && wraps == before && w.outgoing.empty());
     w = seed();
-    w.tracker_tab = house;
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 1}});
     talk(game, w, 30);
     expect({50, 52}, 2);
@@ -324,14 +307,12 @@ void offers(Game& game) {
     assert(w.npc_dialogue.shop && w.npc_dialogue.rows.size() == 2 && wraps == before && w.outgoing.empty());
     game.region.clear();
     current_file = 2;
-    w.tracker_tab = level_name(current_file);
     talk(game, w, 6);
     assert(last_text == "bring back my ^five^ ^troops^. look for their ^flares^.");
 }
 
 void late_reward(Game& game) {
     auto w = seed();
-    w.tracker_tab = house;
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
     dialog = subtitles = 0;
@@ -349,7 +330,6 @@ void late_reward(Game& game) {
     const auto first_reader = reader;
     w.online = false;
     w.npc_scouts.clear();
-    w.tracker_tab.clear();
     w.outgoing.clear();
     missions_frame(game, w, false);
     assert(last_text.find("room offline.") != last_text.npos && cells == first_cells && reader == first_reader);
@@ -360,7 +340,7 @@ void late_reward(Game& game) {
     w.command_room = std::make_shared<CommandRoom>();
     w.command_room->aliases[8] = u8"R^enÉ";
     frame(game, w);
-    assert(w.outgoing.size() == 2 && w.outgoing[0]["cmd"] == "Set" && w.outgoing[1] == scout);
+    assert(w.outgoing.size() == 1 && w.outgoing[0] == scout);
     assert(last_text.find("waiting for the room...") != last_text.npos && cells == first_cells && reader == first_reader);
     w.outgoing.clear();
     jump();
@@ -395,7 +375,6 @@ void late_reward(Game& game) {
 
 void closing_dialogue(Game& game) {
     auto w = seed();
-    w.tracker_tab = house;
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}});
@@ -462,7 +441,6 @@ void closing_dialogue(Game& game) {
 
 void alias_during_dialogue(Game& game) {
     auto w = seed();
-    w.tracker_tab = house;
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
     w.options["missions"] = Json::array();
@@ -496,7 +474,6 @@ void alias_during_dialogue(Game& game) {
 
 void reward_names(Game& game) {
     auto w = seed();
-    w.tracker_tab = house;
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
     w.command_room = std::make_shared<CommandRoom>();
@@ -564,7 +541,6 @@ void ordinary_hamm(Game& game) {
     auto w = seed();
     current_file = 1;
     cursor = reinterpret_cast<std::uintptr_t>(script);
-    w.tracker_tab = house;
     w.locations["Andy's House - Hamm's 50 Coins Token"] = 60;
     w.active_ids.insert(60);
     auto expect = [&](int cinematic, bool paid, const char* english, const char16_t* translation) {

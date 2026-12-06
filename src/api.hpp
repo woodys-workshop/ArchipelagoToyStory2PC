@@ -81,7 +81,7 @@ struct World {
     std::shared_ptr<CommandRoom> command_room;
     std::vector<Json> outgoing;
     int current_file = 0; // Actual PC stage for /skipvideos, including individual boss stages.
-    std::string tracker_tab;
+    std::string tracker_tab; // For the room worker to publish; empty before the first AP scene.
     std::map<Id, int> npc_scouts;
     std::map<Id, NpcReward> npc_rewards;
     NpcDialogue npc_dialogue;
@@ -95,7 +95,6 @@ struct World {
     void check(Id location);
     void goal();
     bool scout(const std::vector<Id>& locations, int hint_mode);
-    bool publish(std::string key, Json value);
 };
 
 // Shared by the game thread, the network worker and the command window. Hold world_mutex for every access.

@@ -169,7 +169,7 @@ struct Room {
     int sent_shortcuts = 0;
     Clock::time_point goal_retry{}, shortcut_retry{};
     Clock::time_point heartbeat{}, reply_due{};
-    std::string heartbeat_id;
+    std::string heartbeat_id, sent_tab;
 
     void send(Json packet) { socket.send(Json::array({std::move(packet)}).dump()); }
 
@@ -894,8 +894,12 @@ struct Room {
                 world.incoming_death = true;
                 --deaths;
             }
-            // Keep in-flight packets in the bounded queue so later publications can coalesce with them.
+            // Keep in-flight packets in the bounded queue so later scouts can coalesce with them.
             queued = world.outgoing;
+            if (world.tracker_tab != sent_tab) {
+                sent_tab = world.tracker_tab;
+                queued.push_back(set_value("ts2_current_level_" + std::to_string(staged.slot), "", "replace", sent_tab));
+            }
             const int mode = local.value("pending_feed_mode", -1);
             if (mode >= 0 && !feed_query && sent_feed < 0 && world.local.value("pending_feed_mode", -1) == mode) {
                 feed_query = item_feed_revision();
@@ -945,7 +949,6 @@ void disconnected() { // world_mutex held
     world.online = false;
     world.incoming_death = false;
     world.npc_scouts.clear();
-    world.tracker_tab.clear();
     world.outgoing.clear();
 }
 

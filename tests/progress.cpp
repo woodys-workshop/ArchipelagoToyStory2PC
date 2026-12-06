@@ -391,7 +391,7 @@ void sample(int card, std::uint16_t pressed = 0) {
     buttons = pressed;
     lines.clear();
     display_card(card, counter);
-    assert(counter == world.count("Pizza Planet Token"));
+    assert(counter == world.count("Pizza Planet Token") && world.current_file == 16);
 }
 
 void combined_final() {

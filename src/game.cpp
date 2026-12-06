@@ -175,7 +175,7 @@ void __cdecl flush_menu_sprites() {
     try {
         const int file = installed_game->file();
         world.current_file = file;
-        if ((file < 1 || file > 15) && world.online && world.tracker_tab != "Level Select")
+        if ((file < 1 || file > 15) && world.tracker_tab != "Level Select")
             publish_tracker_tab(world, file);
     } catch (const std::exception& e) { stop_gameplay(e.what()); }
 }

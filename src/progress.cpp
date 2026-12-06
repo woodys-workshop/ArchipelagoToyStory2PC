@@ -385,7 +385,6 @@ void eject_locked_level(Game& game) {
 std::uint32_t progress_map(Game& game, World& state) {
     denied_jump = false;
     restore_map_progress(game, state);
-    publish_tracker_tab(state, 16);
 
     auto& index = game.at<std::int16_t>("Toy2::g_levelIndex");
     if (index < 0 || index >= stage_count || !level_accessible(state, story_files[index])) {

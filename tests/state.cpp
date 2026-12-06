@@ -1,5 +1,4 @@
 #include "../src/state.hpp"
-#include "../src/missions.hpp"
 #include "../src/moves.hpp"
 
 #include <fstream>
@@ -23,7 +22,6 @@ const Receipt starting{laser, -2, 0, 0}, gift{life, 81000, 2, 0};
 
 Json committed_local;
 std::size_t commits = 0;
-std::string last_mission;
 
 void expect(bool result, const std::string& message) {
     if (!result) throw std::runtime_error(message);
@@ -109,29 +107,25 @@ void utilities() {
     expect(w.option("skips") == 2 && w.option("missing") == 0, "option value or default");
     w.check(race_name);
     w.goal();
-    expect(w.pending_ids.empty() && !w.finished && last_mission.empty(), "inactive world recorded progress");
+    expect(w.pending_ids.empty() && !w.finished, "inactive world recorded progress");
     w.ready = true;
     w.check(inactive);
-    expect(w.pending_ids.empty() && last_mission == inactive && !w.active(inactive), "inactive check filtering or mission callback");
+    expect(w.pending_ids.empty() && !w.active(inactive), "inactive check filtering");
     w.check(race);
     w.check(crib_life);
     w.check(race_name);
     expect(w.active(race_name) && w.checked(race_name) && w.pending_ids == std::set<Id>{race}, "offline earned checks");
     w.scout({race}, 2);
-    w.publish("ts2_current_level_1", "Bosses");
     expect(w.outgoing.empty(), "offline room event queued");
     w.online = true;
     for (unsigned i = 0; i < 1000; ++i) {
-        w.publish("ts2_current_level_1", "Bosses");
-        w.publish("ts2_current_level_1", "Andy's House");
         w.scout({race, race, crib_life}, 2);
         w.scout({hidden}, 2);
     }
-    expect(w.outgoing.size() == 2, "repeat telemetry or scouts grew the queue");
-    expect(w.outgoing[0].at("operations")[0].at("value") == "Andy's House", "replace coalescing");
-    expect(w.outgoing[1].at("create_as_hint") == 2 && w.outgoing[1].at("locations") == Json::array({race, hidden}), "scout identities");
-    for (int i = 0; i < 2000; ++i) w.publish("key_" + std::to_string(i), "test");
-    expect(w.outgoing.size() == 128 && !w.publish("another_key", "test") && !w.scout({race}, 1), "full queue handling");
+    expect(w.outgoing.size() == 1, "repeat scouts grew the queue");
+    expect(w.outgoing[0].at("create_as_hint") == 2 && w.outgoing[0].at("locations") == Json::array({race, hidden}), "scout identities");
+    w.outgoing.resize(128, {{"cmd", "Say"}});
+    expect(!w.scout({race}, 1), "full queue handling");
 }
 
 void coin_wallet() {
@@ -380,8 +374,6 @@ void exercise(Config config) {
 }
 
 namespace ap {
-Id mission_star_for_event(const World&, std::string_view) { return 0; }
-void mission_event(World&, std::string_view name) { last_mission = name; }
 void moves_committed(const World& saved) {
     ++commits;
     committed_local = saved.local;
