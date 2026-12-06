@@ -350,7 +350,7 @@ void exercise(Config config) {
     expect(throws([&] { persist_profile(config, recovered); }) && contents(journal) == "manually changed while running", "overwrote external changes");
     put(journal, last);
     Config moved = config;
-    moved.endpoint = {"ws://example.test:50000/", false};
+    moved.server = "ws://example.test:50000/";
     auto same_room = valid;
     initialize_profile(moved, same_room, 0);
     expect(same_room.pending_ids == std::set<Id>{hidden} && same_room.finished, "a changed room address lost the profile");
@@ -381,7 +381,7 @@ int main() {
         Config config;
         config.directory = root / "scripts";
         fs::create_directory(config.directory);
-        config.endpoint = {"wss://example.test:38281/", true};
+        config.server = "wss://example.test:38281/";
         config.player = "BuzzPC";
         config.password = "test-only-room-password";
         std::exception_ptr failure;

@@ -3,7 +3,6 @@
 #include "../src/hints.hpp"
 #include "../src/moves.hpp"
 #include "../src/overlay.hpp"
-#include "../src/skip_videos.hpp"
 #include "../src/state.hpp"
 #include "../src/websocket.hpp"
 #include <cassert>
@@ -16,8 +15,8 @@ struct RecordingSocket {
     static inline std::function<void(RecordingSocket&)> open;
     std::function<std::string()> read;
     std::function<void()> write;
-    explicit RecordingSocket(const Endpoint&) {}
-    RecordingSocket(const Endpoint&, const std::shared_ptr<ConnectionPermission>&) { open(*this); }
+    explicit RecordingSocket(const std::string&) {}
+    RecordingSocket(const std::string&, const std::shared_ptr<ConnectionPermission>&) { open(*this); }
     Json sent = Json::array();
     void send(std::string text) {
         if (write) write();
@@ -27,7 +26,7 @@ struct RecordingSocket {
 };
 }
 
-namespace ap::offline_videos { void refresh() {} }
+namespace ap { static bool operator==(const HudSpan& a, const HudSpan& b) { return a.text == b.text && a.color == b.color; } }
 namespace ap::recording {
 struct Notice { OverlayCategory category; HudLine spans; };
 std::vector<Notice> notices;
@@ -55,11 +54,9 @@ bool overlay(const World&, OverlayCategory category, const HudLine& spans) {
 #define log recording::log
 #define persist_profile recording::persist_profile
 #define queue_overlay recording::overlay
-#define skip_videos offline_videos
 #define WebSocket RecordingSocket
 #include "../src/network.cpp"
 #undef WebSocket
-#undef skip_videos
 #undef queue_overlay
 #undef log
 #undef persist_profile
@@ -125,7 +122,7 @@ void blocked_room_socket(bool upgrade) {
     assert(request.find("GET / HTTP/1.1") == 0);
     if (upgrade) {
         accept_upgrade(peer, request);
-        assert(recv(peer, bytes, sizeof(bytes), MSG_PEEK) > 0); // The server leaves the frame unread.
+        assert(recv(peer, bytes, 4, MSG_WAITALL) == 4 && !std::memcmp(bytes, "\x81\xfe\x20\x00", 4)); // A masked 8192-byte text frame, left unread.
         const auto deadline = Clock::now() + 3s;
         unsigned previous;
         do {
@@ -142,7 +139,7 @@ void blocked_room_socket(bool upgrade) {
     closesocket(peer);
 
     // A late DNS result for the revoked visit must not reach the listener, even without a progress callback.
-    assert(curl_easy_setopt(curl.get(), CURLOPT_URL, endpoint.url.c_str()) == CURLE_OK);
+    assert(curl_easy_setopt(curl.get(), CURLOPT_URL, endpoint.c_str()) == CURLE_OK);
     assert(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 1L) == CURLE_OK);
     assert(curl_easy_setopt(curl.get(), CURLOPT_SOCKOPTDATA, visit.get()) == CURLE_OK);
     assert(curl_easy_setopt(curl.get(), CURLOPT_SOCKOPTFUNCTION, net::ConnectionPermission::prepare_socket) == CURLE_OK);
@@ -209,7 +206,6 @@ void canceled_handshakes(const Config& config, ConnectionMode pause) {
     assert(worker.wait_for(2s) == std::future_status::ready);
     worker.get();
     assert(attempts == 4 && recording::last_log == "Archipelago stopped: AP connection refused: current visit");
-    set_connection_mode(ConnectionMode::off);
     net::RecordingSocket::open = {};
 }
 
@@ -243,7 +239,6 @@ void passive_menu_outage(const Config& config) {
     assert(worker.wait_for(2s) == std::future_status::ready);
     worker.get();
     assert(attempts == 2 && recording::last_log == "Archipelago stopped: AP connection refused: current visit");
-    set_connection_mode(ConnectionMode::off);
     net::RecordingSocket::open = {};
 }
 
@@ -275,7 +270,6 @@ void canceled_backoff(const Config& config) {
     assert(worker.wait_until(deadline) == std::future_status::ready);
     worker.get();
     assert(attempts == 4 && recording::last_log == "Archipelago stopped: AP connection refused: current visit");
-    set_connection_mode(ConnectionMode::off);
     recording::on_log = {};
     net::RecordingSocket::open = {};
 }
@@ -283,10 +277,7 @@ void canceled_backoff(const Config& config) {
 void expect_notice(OverlayCategory category, const HudLine& spans) {
     assert(recording::notices.size() == 1);
     const auto& notice = recording::notices.front();
-    assert(notice.category == category && notice.spans.size() == spans.size());
-    for (size_t i = 0; i < spans.size(); ++i) {
-        assert(notice.spans[i].text == spans[i].text && notice.spans[i].color == spans[i].color);
-    }
+    assert(notice.category == category && notice.spans == spans);
     recording::notices.clear();
 }
 
@@ -391,6 +382,13 @@ void sent_text() {
     world = {};
 }
 
+// A separate game folder keeps its own journals.
+Config installation(Config config, const char* folder) {
+    config.directory /= folder;
+    std::filesystem::create_directory(config.directory);
+    return config;
+}
+
 void receive_messages(Room& room, std::initializer_list<Json> messages) {
     struct End {};
     auto next = messages.begin();
@@ -423,7 +421,10 @@ Json login_storage(const Room& room, Json marker, Json feed = nullptr) {
     return {{"cmd", "Retrieved"}, {"keys", std::move(keys)}};
 }
 
+// One worker tick sends the queued feed Get. Returns the room's reply to it.
 Json feed_read_reply(Room& room, Json stored) {
+    checkpoint(room.config);
+    room.tick();
     auto& sent = room.socket.sent;
     assert(!sent.empty() && sent.back().size() == 1);
     auto get = sent.back().at(0);
@@ -434,7 +435,7 @@ Json feed_read_reply(Room& room, Json stored) {
     return get;
 }
 
-void room_preferences(Room& room, bool feed_subscribed) {
+void room_preferences(Room& room) {
     auto reply = [&](const std::string& key, Json value) {
         room.packet({{"cmd", "SetReply"}, {"key", key}, {"value", std::move(value)}});
     };
@@ -456,7 +457,7 @@ void room_preferences(Room& room, bool feed_subscribed) {
         packet["original_value"] = stored;
         stored = ops[0].at("value").get<int>();
         packet["value"] = stored;
-        if (feed_subscribed || (ours && packet.at("want_reply") == true)) room.packet(packet);
+        if (ours && packet.at("want_reply") == true) room.packet(packet); // The client does not subscribe to the feed key.
         return packet;
     };
 
@@ -469,20 +470,17 @@ void room_preferences(Room& room, bool feed_subscribed) {
     tick();
     assert(feed_mode(world) == 0 && committed_progress().local.at("feed_mode") == 0 && sent.empty());
     set_item_feed(world, 0);
-    tick();
     room.packet(feed_read_reply(room, stored));
     assert(sent.empty() && !world.local.contains("pending_feed_mode")); // The room already stores Off.
 
     set_item_feed(world, 1);
     set_item_feed(world, 0);
-    tick();
     auto stale = feed_read_reply(room, stored);
     apply_set(set_value(room.feed_key, 3, "replace", 2, true), false);
     set_item_feed(world, 0);
     reply(room.marker_key, room.marker); // Unrelated storage cannot acknowledge the cached Off.
     room.packet(stale);
     assert(sent.empty() && world.local.at("pending_feed_mode") == 0);
-    tick();
     room.packet(feed_read_reply(room, stored));
     assert(committed_progress().local.at("pending_feed_base") == 2);
     auto delayed = apply_set(take_set(), false); // Hold our SetReply while the peer and local player make newer choices.
@@ -491,7 +489,6 @@ void room_preferences(Room& room, bool feed_subscribed) {
     set_item_feed(world, 0);
     room.packet(delayed);
     assert(world.local.at("pending_feed_mode") == 0 && world.local.at("pending_feed_base").is_null());
-    tick();
     room.packet(feed_read_reply(room, stored));
     apply_set(take_set(), true);
     assert(stored == 0 && !committed_progress().local.contains("pending_feed_mode"));
@@ -499,7 +496,6 @@ void room_preferences(Room& room, bool feed_subscribed) {
     set_item_feed(world, 1);
     room.tick();
     assert(sent.empty()); // Write the choice to the journal before sending it.
-    tick();
     room.packet(feed_read_reply(room, stored));
     const auto first = take_set();
     set_item_feed(world, 2);
@@ -511,33 +507,21 @@ void room_preferences(Room& room, bool feed_subscribed) {
     for (int mode : {1, 2}) apply_set(set_value(room.feed_key, 3, "replace", mode, true), false);
     apply_set(first, true);
     assert(stored == 1 && feed_mode(world) == 2);
-    tick();
     room.packet(feed_read_reply(room, stored));
     apply_set(take_set(), true);
     tick();
     assert(stored == 2 && committed_progress().local.at("feed_mode") == 2);
-    assert(!committed_progress().local.contains("pending_feed_mode") && sent.empty() && !feed_subscribed);
+    assert(!committed_progress().local.contains("pending_feed_mode") && sent.empty());
 }
 
-void preference_recovery(Room& previous, const std::function<void(Room&, Json)>& login) {
-    Config config = previous.config;
-    config.directory /= "feed-recovery";
-    assert(std::filesystem::create_directory(config.directory));
-    auto& sent = previous.socket.sent;
-    auto cold = [&](Json stored, auto visit) {
-        world = {}; // Discard RAM and open the last actual Win32 journal without a shutdown checkpoint.
-        Room room{config, previous.socket, previous.client_id};
-        login(room, std::move(stored));
-        sent.clear();
-        visit(room);
-    };
+template<class ColdLogin>
+void preference_recovery(const Config& config, Json& sent, ColdLogin cold) {
     auto settled = [&](Room& room, int expected) {
         room.tick();
         assert(sent.empty() && feed_mode(world) == expected && !committed_progress().local.contains("pending_feed_mode"));
     };
     auto expect_write = [&](Room& room, Json stored, int mode) {
         const int base = in_range(stored, 0, 3) ? stored.get<int>() : -1;
-        room.tick();
         room.packet(feed_read_reply(room, std::move(stored)));
         assert(sent == Json::array({Json::array({set_value(room.feed_key, 3, "replace", mode, true)})}));
         assert(committed_progress().local.at("pending_feed_base") == base);
@@ -710,13 +694,12 @@ void handshake(const Config& config, Json options) {
         for (const auto& packet : following) reply.push_back(packet);
         receive_messages(room, {reply});
     };
-    const auto suffix = "0_1_" + options.at("seed_name").get<std::string>();
-    const auto peer_key = "ts2_mission_ool_" + suffix;
+    const auto peer_key = "ts2_mission_ool_0_1_" + options.at("seed_name").get<std::string>();
     auto activate = [&](Room& room, Json feed, std::set<Id> checked = {race}, Json history = nullptr) {
         const auto& requests = socket.sent.back();
         assert(requests[0].at("cmd") == "SetNotify" && requests[1].at("cmd") == "Get");
         const auto& notified = requests[0].at("keys");
-        const bool feed_subscribed = std::count(notified.begin(), notified.end(), "ts2_item_feed_" + suffix) != 0;
+        assert(std::count(notified.begin(), notified.end(), room.feed_key) == 0);
         assert(std::count(notified.begin(), notified.end(), peer_key) == 0);
         auto storage = login_storage(room, marker, std::move(feed));
         assert(!storage.at("keys").contains(peer_key));
@@ -728,44 +711,32 @@ void handshake(const Config& config, Json options) {
         }
         room.activate(*connection_permission);
         assert(world.online && world.ready && world.checked_ids == checked);
-        return feed_subscribed;
     };
     auto claims = [] { return committed_progress().local.at(move_effects::journal).at("1 Life").get<int>(); };
 
-    Json stored_feed = nullptr;
-    auto visit_feed_profile = [&](const char* installation, auto visit) {
-        Config profile = config;
-        profile.directory /= installation;
-        std::filesystem::create_directory(profile.directory);
-        world = {};
-        Room room{profile, socket, client_id};
-        connect(room, true, {gifts(0, 1)});
+    auto cold_login = [&](const Config& install, const Json& history, Json feed, auto visit) {
+        world = {}; // Discard RAM and open the last actual Win32 journal without a shutdown checkpoint.
+        Room room{install, socket, client_id};
+        connect(room, true, {history});
         const auto requests = socket.sent.size();
-        activate(room, stored_feed);
+        activate(room, std::move(feed));
         assert(socket.sent.size() == requests);
         socket.sent.clear();
         visit(room);
     };
-    visit_feed_profile("legacy-feed", [&](Room& room) {
+    const Config legacy = installation(config, "legacy-feed");
+    cold_login(legacy, gifts(0, 1), nullptr, [&](Room& room) {
         room.tick();
-        assert(socket.sent.empty() && feed_mode(world) == 3 && !world.local.contains("feed_mode"));
+        assert(socket.sent.empty() && feed_mode(world) == 3 && !world.local.contains("feed_mode")); // Leave an untouched, unset room key absent.
         world.local["feed_mode"] = 0; // A legacy journal records Off only on this installation.
         checkpoint(room.config);
     });
-    visit_feed_profile("legacy-feed", [&](Room& room) {
+    cold_login(legacy, gifts(0, 1), nullptr, [&](Room& room) {
         room.tick();
         assert(socket.sent.empty() && feed_mode(world) == 0);
         set_item_feed(world, 0);
-        checkpoint(room.config);
-        room.tick();
-        room.packet(feed_read_reply(room, stored_feed));
+        room.packet(feed_read_reply(room, nullptr));
         assert(socket.sent == Json::array({Json::array({set_value(room.feed_key, 3, "replace", 0, true)})}));
-        stored_feed = socket.sent[0][0].at("operations")[0].at("value");
-        room.packet({{"cmd", "SetReply"}, {"key", room.feed_key}, {"value", stored_feed}});
-    });
-    visit_feed_profile("fresh-feed", [&](Room& room) {
-        room.tick();
-        assert(socket.sent.empty() && feed_mode(world) == 0 && committed_progress().local.at("feed_mode") == 0);
     });
 
     world = {};
@@ -775,7 +746,7 @@ void handshake(const Config& config, Json options) {
     connect(first, false); // Stock omits ReceivedItems for an empty starting inventory.
     first.packet({{"cmd", "RoomUpdate"}, {"checked_locations", {race}}});
     first.packet(one);
-    const bool feed_subscribed = activate(first, 0, {race}, one);
+    activate(first, 0, {race}, one);
     const Json retrieved{{"cmd", "Retrieved"}, {"keys", {{peer_key, {star}}}}};
     const Json set_reply{{"cmd", "SetReply"}, {"key", peer_key}, {"value", {star}}};
     for (const auto& packet : {retrieved, set_reply}) {
@@ -784,7 +755,7 @@ void handshake(const Config& config, Json options) {
         assert(house_race.text == "open   " && house_race.color == HudColor::green);
     }
     assert(world.count("1 Life") == 1 && claims() == 0);
-    room_preferences(first, feed_subscribed);
+    room_preferences(first);
 
     {
         std::lock_guard lock(world_mutex);
@@ -828,11 +799,9 @@ void handshake(const Config& config, Json options) {
     activate(reconnect, 1);
     assert(world.pending_ids.count(hidden) && committed_progress().pending.count(hidden));
     assert(feed_mode(world) == 0 && committed_progress().local.at("pending_feed_mode") == 0);
-    reconnect.tick();
     reconnect.packet(feed_read_reply(reconnect, 1));
     assert(socket.sent.back()[0] == set_value(reconnect.feed_key, 3, "replace", 0, true));
     reconnect.packet({{"cmd", "SetReply"}, {"key", reconnect.feed_key}, {"value", 0}});
-    checkpoint(config);
     reconnect.packet(full);
     assert(world.count("1 Life") == 2 && claims() == 1); // The gift arrived offline. Only its effect is pending.
 
@@ -861,25 +830,19 @@ void handshake(const Config& config, Json options) {
     assert(world.count("1 Life") == 2 && !world.online);
 
     auto check_restore = [&](Json stored, int expected) {
-        world = {};
-        Room reopen{config, socket, client_id};
-        connect(reopen, true, {full});
-        activate(reopen, std::move(stored));
-        assert(world.count("1 Life") == 2 && claims() == 1);
-        assert(feed_mode(world) == expected && committed_progress().local.at("feed_mode") == expected && world.options == options);
+        cold_login(config, full, std::move(stored), [&](Room&) {
+            assert(world.count("1 Life") == 2 && claims() == 1);
+            assert(feed_mode(world) == expected && committed_progress().local.at("feed_mode") == expected && world.options == options);
+        });
     };
     for (const Json& value : {Json(nullptr), Json(true), Json("3"), Json(3.0), Json(4), Json(-1)}) check_restore(value, 0);
     check_restore(3, 3);
-    preference_recovery(reconnect, [&](Room& room, Json stored) {
-        connect(room, true, {full});
-        activate(room, std::move(stored));
-    });
+    const Config recovery = installation(config, "feed-recovery");
+    preference_recovery(recovery, socket.sent, [&](Json stored, auto visit) { cold_login(recovery, full, std::move(stored), visit); });
 
     auto check_login = [&](const char* directory, bool played, std::initializer_list<Json> following, bool gap, int spent) {
         world = {};
-        Config fresh = config;
-        fresh.directory /= directory;
-        std::filesystem::create_directory(fresh.directory);
+        const Config fresh = installation(config, directory);
         Room room{fresh, socket, client_id};
         connect(room, played, following);
         const auto storage = login_storage(room, gap ? Json(marker) : Json(nullptr));
@@ -928,9 +891,7 @@ void handshake(const Config& config, Json options) {
     const Json update{{"cmd", "RoomUpdate"}, {"checked_locations", {hidden}}};
     auto check_split = [&](const char* directory, bool storage_first, bool reopen) {
         world = {};
-        Config fresh = config;
-        fresh.directory /= directory;
-        assert(std::filesystem::create_directory(fresh.directory));
+        const Config fresh = installation(config, directory);
         if (reopen) {
             Room empty{fresh, socket, client_id};
             connect(empty, false);
@@ -954,18 +915,13 @@ void handshake(const Config& config, Json options) {
     check_split("restored-history", true, true);
 
     world = {};
-    Config peer = config;
-    peer.directory /= "second-install";
-    std::filesystem::create_directory(peer.directory);
+    const Config peer = installation(config, "second-install");
     Room late_join{peer, socket, client_id};
     connect(late_join, true, {gifts(0, 1)});
     receive_messages(late_join, {{gifts(1, 1), gifts(1, 1)}});
     activate(late_join, nullptr);
     assert(world.count("1 Life") == 2 && claims() == 1); // Only index zero came with Connected.
     assert(feed_mode(world) == 2);
-    socket.sent.clear();
-    late_join.tick();
-    assert(socket.sent.empty() && !world.local.contains("feed_mode")); // Leave an untouched, unset room key absent.
 
     late_join.command_room->item_names[life] = "1 Life";
     const Json delivery{{"cmd", "ReceivedItems"}, {"index", 2}, {"items", {{{"item", life}, {"location", -1}, {"player", 1}, {"flags", 2}}}}};
@@ -1036,7 +992,7 @@ int main(int argc, char** argv) {
     const auto options = Json::parse(std::ifstream(fixture)).at("solo");
     Config config;
     config.player = "BuzzPC";
-    config.endpoint = net::endpoint("wss://localhost/" + std::string(2032, 'x')); // Only the canonical URL exceeds 2048 bytes.
+    config.server = net::endpoint("wss://localhost/" + std::string(2032, 'x')); // Only the canonical URL exceeds 2048 bytes.
     blocked_room_socket(false);
     blocked_room_socket(true);
     canceled_handshakes(config, ConnectionMode::off);

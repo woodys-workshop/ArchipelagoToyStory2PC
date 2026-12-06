@@ -6,18 +6,15 @@
 #define CURL_STATICLIB
 #endif
 #include <curl/curl.h>
-#include <bcrypt.h>
 #include <wincrypt.h>
 
 #include "permessage_deflate.hpp"
 #include "transport_error.hpp"
-#include "websocket_endpoint.hpp"
 #include "websocket_frames.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <memory>
@@ -35,27 +32,15 @@
 namespace ap::net {
 using namespace std::chrono_literals;
 
-inline bool valid_userinfo(std::string_view text) {
-    if (text.empty()) return false;
-    for (size_t i = 0; i < text.size(); ++i) {
-        const auto ch = static_cast<unsigned char>(text[i]);
-        if (ch == '%') {
-            if (i + 2 >= text.size() || !std::isxdigit(text[i + 1]) || !std::isxdigit(text[i + 2])) return false;
-            i += 2;
-        } else if (!std::isalnum(ch) && std::string_view("-._~!$&'()*+,;=:").find(ch) == text.npos) return false;
-    }
-    return true;
-}
-
-inline Endpoint endpoint(std::string_view url) {
+inline std::string endpoint(std::string_view url) {
     if (url.empty() || url.size() > 2048 || url.find_first_of("#\\") != url.npos ||
         std::any_of(url.begin(), url.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; })) {
         throw std::invalid_argument("Invalid server URL. Use an ASCII host and a percent-encoded path.");
     }
-    Endpoint result;
+    bool secure = false;
     if (url.substr(0, 6) == "wss://") {
         url.remove_prefix(6);
-        result.secure = true;
+        secure = true;
     } else if (url.substr(0, 5) == "ws://") {
         url.remove_prefix(5);
     } else if (url.find("://") != url.npos) {
@@ -64,10 +49,7 @@ inline Endpoint endpoint(std::string_view url) {
     const auto end = url.find_first_of("/?");
     auto host = url.substr(0, end);
     // The companion can repeat the room credentials here. Login uses the INI's Slot and Password.
-    if (const auto at = host.rfind('@'); at != host.npos) {
-        if (!valid_userinfo(host.substr(0, at))) throw std::invalid_argument("Malformed credentials in server address.");
-        host.remove_prefix(at + 1);
-    }
+    if (const auto at = host.rfind('@'); at != host.npos) host.remove_prefix(at + 1);
     // Like the stock AP client, every scheme uses port 38281 when omitted; bare hosts use WS.
     unsigned number = 38281;
     size_t port = host.find(':');
@@ -85,9 +67,9 @@ inline Endpoint endpoint(std::string_view url) {
         host = host.substr(0, port);
     }
     if (host.empty()) throw std::invalid_argument("Missing server hostname.");
-    result.url = (result.secure ? "wss://" : "ws://") + std::string(host) + ":" + std::to_string(number);
-    if (end == url.npos || url[end] == '?') result.url += '/';
-    if (end != url.npos) result.url += url.substr(end);
+    std::string result = (secure ? "wss://" : "ws://") + std::string(host) + ":" + std::to_string(number);
+    if (end == url.npos || url[end] == '?') result += '/';
+    if (end != url.npos) result += url.substr(end);
     return result;
 }
 
@@ -166,7 +148,7 @@ struct ConnectionPermission {
     void revoke() {
         std::lock_guard lock(mutex);
         allowed = false;
-        // Wake Schannel inside curl_easy_send. Only curl's close callback releases the socket.
+        // Wake Schannel inside curl_ws_send. Only curl's close callback releases the socket.
         for (unsigned i = 0; i < sockets.fd_count; ++i) shutdown(sockets.fd_array[i], SD_BOTH);
     }
 };
@@ -193,50 +175,38 @@ class WebSocket {
         }
     }
 
-    void send_frame(FrameType type, std::string payload) {
-        std::array<unsigned char, 4> mask;
-        if (BCryptGenRandom(nullptr, mask.data(), static_cast<ULONG>(mask.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
-            throw TransportError("Cannot generate WebSocket mask");
-        }
-        const auto frame = client_frame(type, std::move(payload), mask);
-        std::string_view bytes(frame);
+    // libcurl builds and masks the frame. A partial send resumes with the rest of the payload.
+    void send_frame(unsigned type, std::string_view payload) {
         const auto deadline = Clock::now() + 15s;
-        while (!bytes.empty()) {
+        for (;;) {
             size_t sent = 0;
             permission->check();
-            const auto result = curl_easy_send(connection.get(), bytes.data(), bytes.size(), &sent);
+            const auto result = curl_ws_send(connection.get(), payload.data(), payload.size(), &sent, 0, type);
             if (result != CURLE_AGAIN) check(result, "Send WebSocket frame");
-            bytes.remove_prefix(sent);
-            if (bytes.empty()) return;
-            if (result == CURLE_OK && !sent) throw TransportError("Room socket closed while sending");
+            payload.remove_prefix(sent);
+            if (result == CURLE_OK && payload.empty()) return;
             if (!wait(POLLWRNORM, deadline)) throw TransportError("Sending room message timed out");
         }
     }
 
 public:
-    explicit WebSocket(const Endpoint& address, std::shared_ptr<ConnectionPermission> visit = std::make_shared<ConnectionPermission>())
+    explicit WebSocket(const std::string& url, std::shared_ptr<ConnectionPermission> visit = std::make_shared<ConnectionPermission>())
         : permission(std::move(visit)) {
         permission->check();
-        // Declared first so the header list outlives the handle when the upgrade fails.
-        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> request(nullptr, curl_slist_free_all);
-        auto handle = open_curl(address.secure);
+        auto handle = open_curl(url.compare(0, 6, "wss://") == 0);
         auto option = [&](CURLoption name, auto value) {
             check(curl_easy_setopt(handle.get(), name, value), "Set WebSocket option");
         };
-        const auto offer = std::string("Sec-WebSocket-Extensions: ") + deflate_offer;
-        request.reset(curl_slist_append(nullptr, offer.c_str()));
-        if (!request) throw TransportError("Cannot allocate WebSocket upgrade headers");
-        option(CURLOPT_URL, address.url.c_str());
-        option(CURLOPT_PROTOCOLS_STR, address.secure ? "wss" : "ws");
-        option(CURLOPT_FOLLOWLOCATION, 0L);
-        option(CURLOPT_SSL_VERIFYPEER, 1L);
-        option(CURLOPT_SSL_VERIFYHOST, 2L);
+        // The offer has no parameters. The client sends plain messages, which RFC 7692 permits.
+        static char offer[] = "Sec-WebSocket-Extensions: permessage-deflate";
+        static curl_slist request{offer, nullptr};
+        option(CURLOPT_URL, url.c_str());
+        option(CURLOPT_PROTOCOLS_STR, "ws,wss");
         option(CURLOPT_USERAGENT, "ToyStory2AP/" TS2AP_VERSION);
         option(CURLOPT_CONNECTTIMEOUT_MS, 10000L);
         option(CURLOPT_TIMEOUT_MS, 15000L);
         option(CURLOPT_CONNECT_ONLY, 2L);
-        option(CURLOPT_WS_OPTIONS, CURLWS_RAW_MODE);
-        option(CURLOPT_HTTPHEADER, request.get());
+        option(CURLOPT_HTTPHEADER, &request);
         option(CURLOPT_SOCKOPTDATA, permission.get());
         option(CURLOPT_SOCKOPTFUNCTION, ConnectionPermission::prepare_socket);
         option(CURLOPT_CLOSESOCKETDATA, permission.get());
@@ -256,11 +226,10 @@ public:
         if (status != 101) throw TransportError("Room did not return a WebSocket upgrade response");
         check(curl_easy_getinfo(handle.get(), CURLINFO_ACTIVESOCKET, &socket), "Get room socket");
         if (socket == CURL_SOCKET_BAD) throw TransportError("Room socket unavailable");
-        option(CURLOPT_HTTPHEADER, static_cast<curl_slist*>(nullptr));
         connection = std::move(handle);
     }
 
-    void send(std::string text) { send_frame(FrameType::text, std::move(text)); }
+    void send(std::string text) { send_frame(CURLWS_TEXT, text); }
 
     std::optional<std::string> receive(std::chrono::milliseconds timeout) {
         if (pending.empty()) {
@@ -278,13 +247,13 @@ public:
         auto frame = reader.consume(pending);
         if (!frame || frame->type == FrameType::pong) return {};
         if (frame->type == FrameType::ping) {
-            send_frame(FrameType::pong, std::move(frame->payload));
+            send_frame(CURLWS_PONG, frame->payload);
             return {};
         }
         if (frame->type == FrameType::close) {
             const auto* code = reinterpret_cast<const unsigned char*>(frame->payload.data());
             const auto status = frame->payload.size() >= 2 ? code[0] * 256 + code[1] : 1005;
-            send_frame(FrameType::close, "\x03\xe8");
+            send_frame(CURLWS_CLOSE, "\x03\xe8");
             throw TransportError("Room closed the connection (WebSocket " + std::to_string(status) + ")");
         }
         if (frame->compressed) return inflater.decompress(frame->payload);

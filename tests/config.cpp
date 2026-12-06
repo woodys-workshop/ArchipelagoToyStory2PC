@@ -42,27 +42,27 @@ void check_client_options(const std::filesystem::path& path) {
     expect(defaults->runtime_directory() == path.parent_path() / "ToyStory2AP", "runtime files must be under scripts/ToyStory2AP");
     const std::string server_ini = "[Archipelago]\nEnabled=TrUe\nSlot=Buzz\nServer=";
     auto hosted = read(server_ini + "wss://archipelago.gg:38281");
-    expect(hosted && hosted->endpoint.url == "wss://archipelago.gg:38281/", "valid hosted room address was rejected");
+    expect(hosted && hosted->server == "wss://archipelago.gg:38281/", "valid hosted room address was rejected");
     auto companion = read("[Archipelago]\nEnabled = true\nServer = ws://OmitBuzz:room-test@127.0.0.1:43469\n"
                           "Slot = OmitBuzz\nPassword = room-test\n");
-    expect(companion && companion->endpoint.url == "ws://127.0.0.1:43469/" && companion->player == "OmitBuzz" &&
+    expect(companion && companion->server == "ws://127.0.0.1:43469/" && companion->player == "OmitBuzz" &&
            companion->password == "room-test", "companion-written room settings");
-    auto check_endpoint = [&](const char* server, const char* url, bool secure) {
+    auto check_endpoint = [&](const char* server, const char* url) {
         auto config = read(server_ini + server + "\nPassword = field;#only");
         expect(config && config->player == "Buzz" && config->password == "field;#only",
                "only the INI fields supply room credentials");
-        expect(config->endpoint.url == url && config->endpoint.secure == secure, "room connection URL");
+        expect(config->server == url, "room connection URL");
     };
-    check_endpoint("wss://other:p%40ss@[::1]:00443/a@b?q=x@y", "wss://[::1]:443/a@b?q=x@y", true);
-    check_endpoint("ws://other@host?q=@x", "ws://host:38281/?q=@x", false);
-    check_endpoint("host:42/path@name", "ws://host:42/path@name", false);
-    check_endpoint("wss://host/a%2Fb?q=%40", "wss://host:38281/a%2Fb?q=%40", true);
+    check_endpoint("wss://other:p%40ss@[::1]:00443/a@b?q=x@y", "wss://[::1]:443/a@b?q=x@y");
+    check_endpoint("ws://other@host?q=@x", "ws://host:38281/?q=@x");
+    check_endpoint("host:42/path@name", "ws://host:42/path@name");
+    check_endpoint("wss://host/a%2Fb?q=%40", "wss://host:38281/a%2Fb?q=%40");
     auto no_password = read(server_ini + "ws://other:private@host");
     expect(no_password && no_password->password.empty(), "userinfo cannot supply a missing Password");
     bad(server_ini, "Set Server");
     bad(server_ini + "wss://https://private:38281", "server port");
     for (auto server : {"ws://@host", "ws://private@@host", "ws://private%2@host", "ws://private%XZ@host", "ws://[private]@host"}) {
-        bad(server_ini + server, "Malformed credentials");
+        check_endpoint(server, "ws://host:38281/");
     }
     for (auto server : {"ws://private@", "ws://private@/path", "ws://private@?q=host", "ws://private@:80"}) {
         bad(server_ini + server, "hostname");

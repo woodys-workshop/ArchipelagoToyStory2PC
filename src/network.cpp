@@ -787,7 +787,6 @@ struct Room {
         if (cmd == "LocationScouts") {
             for (Id id : p.at("locations")) requested_scouts.insert(id);
         } else if (cmd == "DeathLink") {
-            if (!staged.option("death_link")) return;
             double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
             own_death = now;
             p = {{"cmd", "Bounce"}, {"tags", {"DeathLink"}},
@@ -863,8 +862,7 @@ struct Room {
                 world.incoming_death = true;
                 --deaths;
             }
-            // Keep in-flight packets in the bounded queue so later scouts can coalesce with them.
-            queued = world.outgoing;
+            queued.swap(world.outgoing);
             if (world.tracker_tab != sent_tab) {
                 sent_tab = world.tracker_tab;
                 queued.push_back(set_value("ts2_current_level_" + std::to_string(staged.slot), "", "replace", sent_tab));
@@ -875,12 +873,7 @@ struct Room {
                 queued.push_back({{"cmd", "Get"}, {"keys", {feed_key}}, {"pc_feed", *feed_query}});
             }
         }
-        for (const auto& packet : queued) {
-            outbound(packet);
-            std::lock_guard lock(world_mutex);
-            auto sent = std::find(world.outgoing.begin(), world.outgoing.end(), packet);
-            if (sent != world.outgoing.end()) world.outgoing.erase(sent);
-        }
+        for (auto& packet : queued) outbound(std::move(packet));
     }
 
     void run(net::ConnectionPermission& permission) {
@@ -929,7 +922,7 @@ bool log_if_allowed(const net::ConnectionPermission& visit, std::string_view mes
 
 std::unique_ptr<net::WebSocket> connect(const Config& config, const std::shared_ptr<net::ConnectionPermission>& visit) {
     // A canceled DNS, TLS or HTTP upgrade can still be unwinding when the next title visit starts.
-    std::packaged_task open([endpoint = config.endpoint, visit] { return std::make_unique<net::WebSocket>(endpoint, visit); });
+    std::packaged_task open([url = config.server, visit] { return std::make_unique<net::WebSocket>(url, visit); });
     auto result = open.get_future();
     std::thread(std::move(open)).detach();
     while (visit->allowed) {

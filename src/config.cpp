@@ -87,7 +87,7 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
     if (config.player.empty()) return fail(status, "Set Slot in [Archipelago] to your player name.");
     if (server.empty()) return fail(status, "Set Server in [Archipelago] to your room address.");
     try {
-        config.endpoint = net::endpoint(server);
+        config.server = net::endpoint(server);
     } catch (const std::invalid_argument& e) {
         return fail(status, e.what());
     }

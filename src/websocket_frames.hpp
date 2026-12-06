@@ -100,24 +100,4 @@ public:
         return {};
     }
 };
-
-inline std::string client_frame(FrameType type, std::string payload, const std::array<unsigned char, 4>& mask) {
-    const std::uint64_t length = payload.size();
-    std::string header;
-    header += static_cast<char>(0x80 | static_cast<unsigned char>(type));
-    if (length <= 125) {
-        header += static_cast<char>(0x80 | length);
-    } else {
-        const bool short_length = length <= 65535;
-        header += static_cast<char>(short_length ? 0xfe : 0xff);
-        for (int shift = short_length ? 8 : 56; shift >= 0; shift -= 8) {
-            header += static_cast<char>((length >> shift) & 0xff);
-        }
-    }
-    header.append(reinterpret_cast<const char*>(mask.data()), mask.size());
-    auto* bytes = reinterpret_cast<unsigned char*>(payload.data());
-    for (std::size_t i = 0; i < payload.size(); ++i) bytes[i] ^= mask[i % mask.size()];
-    payload.insert(0, header);
-    return payload;
-}
 }

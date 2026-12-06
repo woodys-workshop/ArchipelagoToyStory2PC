@@ -15,7 +15,6 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "websocket_endpoint.hpp"
 
 namespace ap {
 using Json = nlohmann::json;
@@ -54,7 +53,7 @@ inline std::optional<std::string> read_file(const std::filesystem::path& path, s
 
 struct Config {
     std::filesystem::path directory;
-    net::Endpoint endpoint;
+    std::string server; // ws:// or wss:// URL with an explicit port and path.
     std::string player, password;
     int command_key = 119; // F8; zero disables the binding.
     bool coin_log = false, hints_menu = true;
