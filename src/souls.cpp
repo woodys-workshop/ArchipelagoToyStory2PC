@@ -154,7 +154,7 @@ constexpr const char16_t* russian_rex_lines[] = {
     u"..."
 };
 static_assert(std::size(rex_lines) == std::size(russian_rex_lines));
-int repeat_file = 0, next_rex_line = 1;
+int next_rex_line = 1;
 Game* current_game = nullptr;
 void (*native_level)(int);
 void (*native_cull)(void*);
@@ -163,12 +163,6 @@ void (*native_dialogue)(int, int, const char*, int, int, int);
 
 Actor* actors(Game& game) { return reinterpret_cast<Actor*>(game.address("Toy2::g_levelActors")); }
 TalkPath** records(Game& game) { return reinterpret_cast<TalkPath**>(game.address("Toy2::Levels::g_recordData")); }
-
-bool gate_active() {
-    if (!tick.file || !save_binding_ready()) return false;
-    std::lock_guard lock(world_mutex);
-    return world.ready && tick.file == current_game->file();
-}
 
 bool relocate_rex(Game& game, Actor& actor, const RexScene& scene, const Spot& spot) {
     const auto* path = records(game)[scene.record];
@@ -231,7 +225,7 @@ void cutscene() {
     static int last_file = 0;
     static Point last_position;
     static double last_turn;
-    if (!tick.relocated || !gate_active() || !talking_to_rex()) {
+    if (!tick.relocated || !talking_to_rex()) {
         last_file = 0;
         native_cutscene();
         return;
@@ -256,7 +250,7 @@ void cutscene() {
 }
 
 void rex_dialogue(int actor, int record, const char* text, int angle, int camera, int reward) {
-    bool eligible = tick.rex && tick.rex->slot == actor && tick.rex->record == record && gate_active();
+    bool eligible = tick.rex && tick.rex->slot == actor && tick.rex->record == record;
     // Dialogue::Begin writes the shared camera script operands even when it rejects a busy conversation.
     if (eligible && current_game->at<int>("Renderer::g_enableCinematicBars")) return;
     std::string name, translated;
@@ -287,10 +281,6 @@ void rex_dialogue(int actor, int record, const char* text, int angle, int camera
 }
 
 void cull(void* camera) {
-    if ((!tick.hidden.any() && !tick.show_rex) || !gate_active()) {
-        native_cull(camera);
-        return;
-    }
     auto* slots = actors(*current_game);
     // Buzz's gameplay update has advanced the moving floor since the camera script ran.
     if (tick.ride) relocate_rex(*current_game, slots[tick.rex->slot], *tick.rex, *tick.ride);
@@ -314,7 +304,7 @@ void level_script(int file) {
     // A relocated Rex can share a miniboss intro trigger. Keep the unstarted arena pending until Rex finishes.
     const bool wait_for_rex = tick.relocated && arena && current_game->at<int>(arena) == 0 &&
         ((actors(*current_game)[tick.rex->slot].flags & 0x200) || talking_to_rex());
-    if ((!tick.blocked && !wait_for_rex) || file != tick.file || !gate_active()) {
+    if ((!tick.blocked && !wait_for_rex) || file != tick.file) {
         native_level(file);
         return;
     }
@@ -373,10 +363,7 @@ void souls_frame(Game& game, World& state, bool after) {
     tick = {};
     if (after) return;
     const int file = game.file();
-    if (file != repeat_file || game.at<std::int16_t>("Toy2::g_levelTransition")) {
-        repeat_file = file;
-        next_rex_line = 1;
-    }
+    if (game.at<std::int16_t>("Toy2::g_levelTransition")) next_rex_line = 1; // Every death and level exit runs such frames.
     tick.file = file;
     tick.blocked = file == 15 ? missing_final_souls(state) > 0 : missing_actor(state, file, creatures[arenas[file].creature]);
     if (file == 3 && tick.blocked) {

@@ -58,7 +58,7 @@ MoviePlayer original_movie_player(std::uintptr_t unlock) {
     return outer_redirected ? MoviePlayer{} : movie_player_in_transition(transition_entry);
 }
 bool level_accessible(const World&, int) { return accessible; }
-bool extras_skip_boss_clear(const Game&) { return false; }
+bool quick_loads_enabled(const World&) { return false; }
 int jump_scare_mode(const World&) { std::abort(); }
 
 static void test_weapon_permissions(Game& game, World& state) {

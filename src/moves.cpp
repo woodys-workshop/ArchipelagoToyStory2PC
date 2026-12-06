@@ -1,7 +1,6 @@
 #include "moves.hpp"
 #include "coins.hpp"
 #include "commands.hpp"
-#include "extras.hpp"
 #include "hooks.hpp"
 #include "overlay.hpp"
 #include "progress.hpp"
@@ -195,17 +194,19 @@ void __cdecl play_movie(int id, int background, int force) {
 }
 
 void __cdecl boss_clear_screen() {
-    if (!extras_skip_boss_clear(*native_game)) native_clear_screen();
+    bool skip = false;
+    const int file = native_game->file();
+    if (file > 0 && file < 15 && file % 3 == 0 && save_binding_ready()) {
+        std::lock_guard lock(world_mutex);
+        // Run samples this watched byte when the results screen returns.
+        // An armed trap must reach the native movie call even on a repeat boss victory.
+        const int id = native_game->at<short>("Toy2::g_levelIndex") + 1;
+        if (world.ready && id == next_trap_movie) watched_movies()[id] = 0;
+        // Quick Loads skips the screen. Run still records the victory and handles the boss movie.
+        skip = world.ready && quick_loads_enabled(world) && !movie_trap_pending(world);
+    }
+    if (!skip) native_clear_screen();
     native_game->at<int>("Toy2::g_savePromptPending") = 0; // The results screen requests the save prompt.
-    // Run samples this watched byte when the results screen returns.
-    // An armed trap must reach the native movie call even on a repeat boss victory.
-    if (!save_binding_ready()) return;
-    std::lock_guard lock(world_mutex);
-    int file = native_game->file();
-    if (!world.ready || file <= 0 || file >= 15 || file % 3 != 0) return;
-    int id = native_game->at<short>("Toy2::g_levelIndex") + 1;
-    if (id < 3 || id > 12 || id % 3 != 0) return;
-    if (id == next_trap_movie) watched_movies()[id] = 0;
 }
 
 bool movie_calls(const Game& game, std::string& reason) {

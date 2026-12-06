@@ -20,7 +20,6 @@ const Game* pc;
 int (*native_intro)(int, int);
 int (*native_dispatch)(int);
 int (*native_track)(int, int);
-void (*native_loop)(std::int16_t);
 
 struct Point { std::int32_t x, y, z; };
 struct RopeRecord { std::uint16_t count, type; Point base; std::int32_t mode, height; };
@@ -136,36 +135,25 @@ int choose_song(const World& state, int original) {
 void prepare_music(const World& state, int file) {
     for (int i = 0; i < track_count; ++i) playlist[i] = i;
     music_file = file;
-    if (file == 16) {
-        playlist[19] = choose_song(state, 19);
-    } else {
-        int stage = pc->at<std::int16_t>("Toy2::g_levelIndex");
-        if (stage >= 0 && stage < 15) playlist[stage] = choose_song(state, stage);
-        playlist[15] = choose_song(state, 15);
-        playlist[16] = choose_song(state, 16);
-    }
+    int stage = pc->at<std::int16_t>("Toy2::g_levelIndex");
+    if (stage >= 0 && stage < 15) playlist[stage] = choose_song(state, stage);
+    playlist[15] = choose_song(state, 15);
+    playlist[16] = choose_song(state, 16);
 }
 
 int play_track(int cue, int loop) {
     int song = cue;
-    if (cue >= 0 && cue < track_count && music_file > 0 && music_file == pc->file() && save_binding_ready()) {
+    if (cue >= 0 && cue < track_count && save_binding_ready()) {
+        const int file = pc->file();
         std::lock_guard lock(world_mutex);
-        if (world.ready) song = playlist[cue];
+        // The map and the other file 16 scenes loop "You've Got a Friend in Me".
+        if (world.ready && file == 16 && cue == 19) song = choose_song(world, 19);
+        else if (world.ready && music_file > 0 && file == music_file) song = playlist[cue];
     }
     const int result = native_track(song, loop);
     // Pause resumes by the natural track index. PlayLevelMusic also compares the original looping cue.
     if (result && song != cue) pc->at<int>("AudioManager::g_curTrackIndex") = cue;
     return result;
-}
-
-void map_song(std::int16_t cue) {
-    music_file = -1;
-    if (pc->file() == 16 && save_binding_ready()) {
-        std::lock_guard lock(world_mutex);
-        if (world.ready) prepare_music(world, 16);
-    }
-    native_loop(cue);
-    music_file = -1;
 }
 
 int level_intro(int file, int demo) {
@@ -250,23 +238,12 @@ void reset_extra_buttons() {
 
 bool install_extras(const Game& game, std::string& reason) {
     pc = &game;
-    const auto loop = game.address("AudioManager::PlayMusicLooping");
     native_intro = reinterpret_cast<decltype(native_intro)>(game.address("Toy2::ShowLevelIntroScreen"));
     native_dispatch = reinterpret_cast<decltype(native_dispatch)>(game.address("Toy2::ScreenDispatcher"));
-    native_loop = reinterpret_cast<decltype(native_loop)>(loop);
     native_track = reinterpret_cast<decltype(native_track)>(game.address("AudioManager::PlayTrackByIndex"));
     return register_game_call(game.address("Toy2::EnterLevel") + 0xd8, native_intro, level_intro, reason) &&
            register_game_call(game.address("Toy2::Run") + 0x4a6, native_dispatch, recap_screen, reason) &&
-           register_game_call(game.address("Toy2::LevelSelect::Tick") + 0x308, loop, map_song, reason) &&
-           register_game_call(loop + 0x3c, native_track, play_track, reason);
-}
-
-bool extras_skip_boss_clear(const Game& game) {
-    const int file = game.file();
-    if (file <= 0 || file >= 15 || file % 3 || !save_binding_ready()) return false;
-    std::lock_guard lock(world_mutex);
-    // Run still records the victory and handles the boss movie.
-    return world.ready && quick_loads_enabled(world) && !movie_trap_pending(world);
+           register_game_call(game.address("AudioManager::PlayMusicLooping") + 0x3c, native_track, play_track, reason);
 }
 
 void extras_frame(Game& game, World& state, bool after) {
