@@ -8,7 +8,7 @@
 namespace ap {
 namespace {
 
-// validate_slot checks the draw, including the names, category, shop flag and DataPackage ID.
+// validate_slot checks each tuple's types, its level, the star's active DataPackage ID and that the check is active in that level.
 struct Mission {
     const std::string& category;
     const std::string& underlying;

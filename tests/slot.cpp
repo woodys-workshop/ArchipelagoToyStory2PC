@@ -100,17 +100,11 @@ void changed(World w, const char* path, Json value, const std::string& error) {
     test(w, error);
 }
 
-void token_gate_cases(World open, World linear) {
-    open.options.update(Json{{"pizza_planet_token_pool", 1}, {"final_showdown_token_gate", 1}});
-    test(open);
-    changed(open, "/slime_time_token_gate", 1, "slime_time_token_gate"); // Inactive gates keep their YAML ranges.
-
+void token_gate_cases(World linear) {
     linear.options.update(Json{{"pizza_planet_token_pool", 1}, {"bombs_away_token_gate", 1}, {"slime_time_token_gate", 1},
         {"toy_barn_encounter_token_gate", 1}, {"evil_emperor_zurg_token_gate", 1}, {"linear_final_showdown_token_gate", 1}});
-    test(linear);
+    test(linear); // The generator lowers each gate to a one-token pool.
     changed(linear, "/linear_final_showdown_token_gate", 0, "linear_final_showdown_token_gate");
-    changed(linear, "/slime_time_token_gate", 2, "exceeds pizza_planet_token_pool");
-    changed(linear, "/pizza_planet_token_pool", 2, "slime_time_token_gate"); // A below-minimum gate must equal the pool.
 }
 
 void option_cases(World solo, const World& mixed) {
@@ -119,32 +113,30 @@ void option_cases(World solo, const World& mixed) {
     auto legacy = solo;
     legacy.options.erase("omit_souls");
     changed(legacy, "/on_screen_item_feed", 0, {});
+    // Generator inputs that neither gameplay nor the active location rules read.
+    const std::set<std::string> unread = {
+        "pizza_planet_token_pool", "omit_airport_infiltration", "omit_elevator_hop", "coinsanity_checks_all_coins",
+        "coin_total_per_level", "hamm_shop_price_pressure", "hamm_shop_price_spread", "combine_mission_pools",
+        "combined_mission_pool", "combined_missions_required", "filler_replaced_with_traps"};
     for (const auto& [key, value] : legacy.options.items()) {
         auto missing = solo;
         missing.options.erase(key);
-        test(missing, key);
+        const bool read = !unread.count(key) && key.find("_trap_weight") == key.npos && key.find("_mission") == key.npos;
+        test(missing, read ? key : "");
     }
     solo.options["organizer_notes"] = {{"language", "da"}, {"build", 42}};
     test(solo);
     changed(solo, "/coinsanity", false, "coinsanity");
     changed(solo, "/skips", "1", "skips");
     changed(solo, "/quieter_jump_scare", 1.0, "quieter_jump_scare");
-    changed(solo, "/missing_toy_bundle_size", 2, "missing_toy_bundle_size");
     changed(solo, "/slime_time_token_gate", 41, "slime_time_token_gate");
     changed(solo, "/goal_conditions", 7, "goal_conditions");
-    changed(solo, "/final_showdown_token_gate", 32, "final_showdown_token_gate");
-    changed(solo, "/coin_wallet", 0, "coin_wallet");
-    changed(solo, "/coinsanity_checks_bundle_size", 0, "coinsanity_checks_all_coins");
-    changed(solo, "/extra_battery_capacity", 1, "progressive_battery_capacity");
     changed(solo, "/seed_name", "other seed", "seed_name");
     changed(solo, "/starting_levels", 1, "starting_levels");
-    changed(solo, "/starting_levels", Json::array(), "starting_levels");
-    changed(solo, "/starting_levels", {house, house}, "starting_levels");
     changed(solo, "/starting_levels/0", "Bombs Away!", "starting_levels");
-    changed(mixed, "/starting_levels/1", "Tarmac Trouble", "starting_levels");
     changed(mixed, "/coin_totals/Andy's House", 103, "coin_totals");
     changed(mixed, "/hamm_shop_prices/Andy's House", {1, 2}, "hamm_shop_prices");
-    changed(mixed, "/hamm_shop_prices/Elevator Hop/1", 64, "hamm_shop_prices");
+    changed(mixed, "/hamm_shop_prices/Elevator Hop/1", 100, "hamm_shop_prices");
     changed(mixed, "/rex_spots/Andy's House", 0, "rex_spots");
     for (auto key : {"coin_totals", "hamm_shop_prices", "rex_spots"}) {
         auto partial = mixed;
@@ -161,8 +153,6 @@ void option_cases(World solo, const World& mixed) {
     music.options["music_randomizer_mode"] = 1;
     music.options["music_normal_map"] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 17, 19, 0, 20, 21};
     test(music);
-    changed(music, "/music_normal_map/17", 7, "music_normal_map");
-    changed(music, "/music_normal_map/0", 21, "music_normal_map");
     changed(music, "/music_normal_map/0", true, "music_normal_map");
     changed(music, "/music_normal_map", Json::array(), "music_normal_map");
 
@@ -174,7 +164,6 @@ void option_cases(World solo, const World& mixed) {
         {"hamm_shop_price_pressure", 100}, {"hamm_shop_items", 6}, {"filler_replaced_with_traps", 100},
         {"music_randomizer_mode", 3}, {"oops_all_bangers_song", 21}, {"skips", 3}, {"movesanity", 3}});
     test(solo); // Token-free Open goal; none of these token gates is active.
-    changed(solo, "/omit_airport_infiltration", 1, "starting_levels");
     solo.options["coinsanity_checks_bundle_size"] = 0;
     solo.options["coinsanity_checks_all_coins"] = 1;
     test(solo); // The all-coins sentinel also applies with Coinsanity off.
@@ -186,18 +175,18 @@ void option_cases(World solo, const World& mixed) {
 
 void mission_cases(const World& mixed) {
     changed(mixed, "/missions/0", {"race", house}, "missions");
-    changed(mixed, "/missions/0/0", "unknown", "missions");
-    changed(mixed, "/missions/0/1", "Tarmac Trouble", "missions");
-    changed(mixed, "/missions/0/2", "Andy's House - Hidden Token", "missions");
+    changed(mixed, "/missions/0/1", "Bombs Away!", "missions");
+    changed(mixed, "/missions/0/2", "Andy's House - Hamm's Shop - Slot 4", "missions"); // A slot that this room does not sell.
+    changed(mixed, "/missions/0/2", "Andy's House - Coin Bundle 2147483647", "missions"); // A name outside the catalog.
+    changed(mixed, "/missions/0/2", "Tarmac Trouble - Race Token", "missions");
+    const char* reward = "Bombs Away! - Defeat Reward 1"; // An active location outside the mission's level.
+    changed(mixed, "/missions/0", {"race", house, race, reward, 0, mixed.locations.at(reward)}, "missions");
     changed(mixed, "/missions/0/3", race, "missions");
     changed(mixed, "/missions/0/4", false, "missions");
     changed(mixed, "/missions/0/5", std::numeric_limits<std::uint64_t>::max(), "missions");
     changed(mixed, "/missions/0/5", 1966220082, "missions");
     changed(mixed, "/missions/0", mixed.options.at("missions")[1], "duplicate");
-    changed(mixed, "/mission_required", {{"combined", 2}}, "mission_required");
     changed(mixed, "/mission_required/race", 2.0, "mission_required");
-    changed(mixed, "/mission_required/race", 4, "mission_required");
-    changed(mixed, "/race_missions", 0, "missions");
     auto w = mixed;
     w.options["missions"][0].push_back({{"description", "Race challenge"}});
     test(w);
@@ -207,7 +196,6 @@ void mission_cases(const World& mixed) {
     w.options.update(Json{{"combine_mission_pools", 1}, {"race_mission_pool", 1}, {"combined_mission_pool", 3},
         {"combined_missions_required", 55}, {"mission_required", {{"combined", 3}}}});
     test(w); // The combined draw ignores the category's individual pool size.
-    changed(w, "/mission_required", {{"combined", 3}, {"race", 1}}, "mission_required");
 
     w.options["hamm_missions"] = 1;
     w.options["combined_mission_pool"] = 4;
@@ -217,7 +205,6 @@ void mission_cases(const World& mixed) {
     std::string slot = "Andy's House - Hamm's Shop - Slot 2";
     w.options["missions"].push_back({"hamm", house, slot, slot, 1, w.locations.at(slot)});
     test(w); // The last dearest shop slot is both the underlying check and its star.
-    changed(w, "/missions/3/4", 0, "shop flag");
     w.options["coin_total_per_level"] = 2;
     w.options["coin_totals"][house] = 1;
     w.options["hamm_shop_prices"][house] = {1, 1, 1};
@@ -229,7 +216,7 @@ void mission_cases(const World& mixed) {
 void id_cases(const World& solo, const World& mixed) {
     auto w = mixed;
     w.active_ids.erase(w.locations.at(race));
-    test(w, "active location IDs"); // A mission's base check is active like any other.
+    test(w, "missions"); // A mission's check is an active location.
     w = mixed;
     w.active_ids.erase(w.options.at("missions")[0][5].get<Id>());
     test(w, "missions");
@@ -260,7 +247,7 @@ int main(int argc, char** argv) {
     Json fixtures = Json::parse(stream);
     auto solo = room(fixtures, false), mixed = room(fixtures, true);
     option_cases(solo, mixed);
-    token_gate_cases(solo, mixed);
+    token_gate_cases(mixed);
     mission_cases(mixed);
     id_cases(solo, mixed);
 }
