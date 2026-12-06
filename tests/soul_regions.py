@@ -19,20 +19,22 @@ from symbol_names import TABLE, pin
 def check_build(original):
     sym = original.symbols
     name = original.region
+    source = (ROOT / "src/souls.cpp").read_text(encoding="utf-8")
+    hooks = re.findall(r"register_game_call\(\w+ \+ (0x[0-9a-f]+), native_(\w+),", source)
+    offsets = {native: int(offset, 16) for offset, native in hooks}
 
     def site(caller, offset, target, back, pattern):
         start = original.unique(pattern)
         address = sym[caller] + offset
         require(start + back == address and original.owner(address) == caller and original.target(address) == sym[target],
                 f"{name}: changed {caller} -> {target}")
-        ins = list(original.cs.disasm(original.at(start, len(pattern.split())), start))
-        require(any(i.address == address and i.mnemonic == "call" and i.size == 5 for i in ins),
-                f"{name}: {target} call is not an instruction boundary")
+        boundaries = {i.address for i in original.cs.disasm(original.at(sym[caller], offset + 5), sym[caller])}
+        require({start, address} <= boundaries, f"{name}: {target} signature or call is not an instruction boundary")
         require([i for i in original.calls_to(sym[target]) if original.owner(i) == caller] == [address],
                 f"{name}: ambiguous {target} call in {caller}")
         return address
 
-    cull = site("Toy2::Game::UpdateActors", 0xfc, "Toy2::Camera::CullActors", 16,
+    cull = site("Toy2::Game::UpdateActors", offsets["cull"], "Toy2::Camera::CullActors", 16,
                 "68 ? ? ? ? 89 1C BD ? ? ? ? 89 6C BC 18 E8 ? ? ? ? A1 ? ? ? ? 83 C4 04 83 F8 0A")
     require(u32(original.at(cull - 16, 5), 1) == sym["Toy2::Camera::g_activeCameraTransform"], f"{name}: cull camera")
     require(u32(original.at(cull - 11, 7), 3) == sym["Toy2::Actor::g_activeActors"], f"{name}: cull actor list")
@@ -42,11 +44,11 @@ def check_build(original):
     require(original.at(dest, 2) == b"\x89\xae" and u32(original.at(dest, 6), 2) == sym["Toy2::Actor::g_activeActors"],
             f"{name}: inactive actor removal")
 
-    stage = site("Toy2::Game::MainLoop", 0x1a1, "Toy2::HandleLevelInteractions", 7,
+    stage = site("Toy2::Game::MainLoop", offsets["level"], "Toy2::HandleLevelInteractions", 7,
                  "8B 0D ? ? ? ? 51 E8 ? ? ? ? 83 C4 04 E8 ? ? ? ? 66 89 3D ? ? ? ?")
     require(u32(original.at(stage - 7, 6), 2) == sym["Toy2::g_levelFileIndex"] and original.target(stage + 8) == sym["Toy2::Lighting::UpdateBuzzLight"],
             f"{name}: level argument or continuation")
-    camera = site("Toy2::Game::MainLoop", 0x152, "Toy2::Cutscene::Update", 5,
+    camera = site("Toy2::Game::MainLoop", offsets["cutscene"], "Toy2::Cutscene::Update", 5,
                   "E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? 83 C4 08")
     require(original.target(camera - 5) == sym["Toy2::Shadow::ResetShadowCount"] and
             original.target(camera + 10) == sym["Toy2::Buzz::HandleGameplay"], f"{name}: cutscene call order")
@@ -59,7 +61,7 @@ def check_build(original):
             f"{name}: dialogue must snap the selected actor's Y to the floor query result")
     no_floor = original.unique("C7 40 04 00 00 00 80 66 C7 05 ? ? ? ? 00 10")
     require(original.owner(no_floor) == "Nu3D::Collision::ResolveGroundCeiling", f"{name}: missing no-ground Y sentinel")
-    site("Toy2::Actor::RotatingHint", 0x180, "Toy2::Dialogue::Begin", 13,
+    site("Toy2::Actor::RotatingHint", offsets["dialogue"], "Toy2::Dialogue::Begin", 13,
          "8B 4C 24 14 6A FF 6A 00 6A FF 50 51 55 E8 ? ? ? ? 83 C4 18 5F 5E 5D C3")
 
     busy = original.unique("8B 54 24 0C 89 35 ? ? ? ? A3 ? ? ? ? A1 ? ? ? ? 33 F6 89 15 ? ? ? ? 3B C6 89 15 ? ? ? ? 89 0D ? ? ? ? 0F 85 ? ? ? ?")
@@ -69,7 +71,6 @@ def check_build(original):
             operands == [script + 4, script + 52, sym["Renderer::g_enableCinematicBars"], script + 24, script + 48, script + 40],
             f"{name}: native dialogue camera operands must be written before the busy return")
 
-    source = (ROOT / "src/souls.cpp").read_text(encoding="utf-8")
     scenes = {int(f): (int(s), int(r)) for f, s, r in re.findall(r"\{(\d+),(\d+),(\d+),\d+,\{", source)}
     levels = ["Toy2::AndysHouse::Interactions", "Toy2::AndysNeighborhood::Interactions", "Toy2::ConstructionYard::Interactions",
               "Toy2::AlleysAndGullies::Interactions", "Toy2::AlsToyBarn::Interactions", "Toy2::AlsSpaceLand::Interactions",
