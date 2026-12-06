@@ -122,7 +122,9 @@ int main() {
         const int before = uploads;
         for (int y = 0; y < side; ++y) std::fill_n(pixels.data() + y * side, side, y);
         unavailable();
-        stock.bitmap = colored.bitmap = nullptr;
+        stock.bitmap = nullptr;
+        // Level cleanup cleared the 256 mask too. The 512 mask stays for the client to release.
+        if (side == 512) colored.bitmap = nullptr;
         unavailable();
         stock.bitmap = &atlas;
         const int first = side / 2, last = first + size - 1;

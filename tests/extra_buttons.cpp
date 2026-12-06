@@ -88,6 +88,11 @@ static void boss_music() {
     check_level_music(12, 11, 11, 7);
     check_level_music(10, 9, 15, 8); // Spider Gunro in Elevator Hop uses the miniboss cue.
 
+    current_file = 16; // The map loops cue 19 outside any level's playlist.
+    songs.clear();
+    assert(play_track(19, 1) == 1 && songs == std::vector<int>{16} && cue == 19);
+    assert(play_track(18, 1) == 1 && songs.back() == 18);
+
     world.options["music_randomizer_mode"] = 0;
     check_level_music(6, 2, 2, 2);
 
@@ -96,58 +101,36 @@ static void boss_music() {
     check_bombs_away_skips({18}, {18});
 }
 
-static void gestures(bool can_skip) {
-    constexpr int shared = select_button | cancel;
+// Press and release a modifier (the Back button when its mask is zero) and a shoulder in every order.
+static void chords(int modifier, bool skips) {
     for (int shoulder : {right, left}) {
-        for (int first : {shared, shoulder, shared | shoulder}) {
-            for (int remaining : {shared, shoulder, 0}) {
-                playlist[cue] = 0;
+        for (int first : {1, 2, 3}) {
+            for (int remaining : {0, 1, 2}) {
                 songs.clear();
-                sample(first);
-                sample(shared | shoulder);
-                sample(shared | shoulder);
-                sample(remaining);
-                sample(0);
+                playlist[cue] = 0;
+                for (int held : {first, 3, 3, remaining, 0}) {
+                    back = !modifier && (held & 1);
+                    sample(((held & 1) ? modifier : 0) | ((held & 2) ? shoulder : 0));
+                }
                 std::vector<int> expected;
-                if (can_skip) expected.push_back(shoulder == right ? 1 : 21);
+                if (skips) expected.push_back(shoulder == right ? 1 : 21);
                 assert(songs == expected);
             }
         }
     }
+}
 
-    songs.clear();
-    // Neither the shared Select/Cancel binding nor a separate Select key changes the feed.
-    for (int mask : {shared, shared, 0, left, left | select_button, select_button, 0}) sample(mask);
-    assert(world.local.at("feed_mode") == 2 && songs.empty());
-
-    playlist[cue] = 0;
-    sample(cancel);
-    sample(cancel | right);
-    sample(cancel | right);
-    sample(0);
-    assert(songs == (can_skip ? std::vector<int>{1} : std::vector<int>{}));
+static void gestures(bool can_skip) {
+    chords(select_button | cancel, can_skip);
+    chords(cancel, can_skip);
+    chords(select_button, false); // A separate Select key is not a modifier.
 }
 
 static void enhanced_pad(bool can_skip) {
     profile.bindings[2] = {0x401, fire};
     profile.bindings[37] = {0x401, cancel}; // The last active entry is included.
-    for (int direction : {right, left}) {
-        for (int first : {1, 2, 3}) {
-            for (int remaining : {0, 1, 2}) {
-                for (bool firing : {false, true}) {
-                    songs.clear();
-                    playlist[cue] = 0;
-                    for (int held : {first, 3, 3, remaining, 0}) {
-                        back = !firing && (held & 1);
-                        sample((firing && (held & 1) ? fire | cancel : 0) | ((held & 2) ? direction : 0));
-                    }
-                    std::vector<int> expected;
-                    if (!firing && can_skip) expected.push_back(direction == right ? 1 : 21);
-                    assert(songs == expected);
-                }
-            }
-        }
-    }
+    chords(0, can_skip);
+    chords(fire | cancel, false);
     back = true;
     songs.clear();
     playlist[cue] = 0;
@@ -206,7 +189,6 @@ int main() {
     using namespace ap;
     native_track = play;
     music_file = 1;
-    world.local["feed_mode"] = 2;
     sample(0);
     sample(0);
     world.options = {{"skip_song", 1}, {"music_randomizer_mode", 3}};

@@ -1,8 +1,8 @@
 #include "../src/config.hpp"
 
-#include <windows.h>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -41,18 +41,14 @@ void check_client_options(const std::filesystem::path& path) {
     expect(defaults && defaults->command_key == 119 && !defaults->coin_log && defaults->hints_menu, "default client settings");
     expect(defaults->runtime_directory() == path.parent_path() / "ToyStory2AP", "runtime files must be under scripts/ToyStory2AP");
     const std::string server_ini = "[Archipelago]\nEnabled=TrUe\nSlot=Buzz\nServer=";
-    auto hosted = read(server_ini + "wss://archipelago.gg:38281");
-    expect(hosted && hosted->server == "wss://archipelago.gg:38281/", "valid hosted room address was rejected");
-    auto companion = read("[Archipelago]\nEnabled = true\nServer = ws://OmitBuzz:room-test@127.0.0.1:43469\n"
-                          "Slot = OmitBuzz\nPassword = room-test\n");
-    expect(companion && companion->server == "ws://127.0.0.1:43469/" && companion->player == "OmitBuzz" &&
-           companion->password == "room-test", "companion-written room settings");
     auto check_endpoint = [&](const char* server, const char* url) {
         auto config = read(server_ini + server + "\nPassword = field;#only");
         expect(config && config->player == "Buzz" && config->password == "field;#only",
                "only the INI fields supply room credentials");
         expect(config->server == url, "room connection URL");
     };
+    check_endpoint("wss://archipelago.gg:38281", "wss://archipelago.gg:38281/");
+    check_endpoint("ws://OmitBuzz:room-test@127.0.0.1:43469", "ws://127.0.0.1:43469/");
     check_endpoint("wss://other:p%40ss@[::1]:00443/a@b?q=x@y", "wss://[::1]:443/a@b?q=x@y");
     check_endpoint("ws://other@host?q=@x", "ws://host:38281/?q=@x");
     check_endpoint("host:42/path@name", "ws://host:42/path@name");
@@ -118,27 +114,20 @@ void check_client_options(const std::filesystem::path& path) {
     expect(!read(room + std::string(1024 * 1024, ';')) && !status.enabled && status.error.find("size limit") != status.error.npos,
            "oversized INI must be log-only");
 
-    const auto locked = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    expect(locked != INVALID_HANDLE_VALUE, "could not lock fixture");
-    const auto unreadable = load_config(path, status);
-    CloseHandle(locked);
-    expect(!unreadable && !status.enabled && !status.error.empty(), "read failure must be log-only");
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    expect(!load_config(path, status) && !status.enabled && !status.error.empty(), "read failure must be log-only");
 }
 }
 
 int main() {
-    wchar_t temp[MAX_PATH], path[MAX_PATH];
-    auto length = GetTempPathW(MAX_PATH, temp);
-    if (length == 0 || length >= MAX_PATH || !GetTempFileNameW(temp, L"apc", 0, path)) return 1;
-    if (!DeleteFileW(path) || !CreateDirectoryW(path, nullptr)) return 1;
     try {
-        check_client_options(std::filesystem::path(path) / "ToyStory2AP.ini");
-        std::filesystem::remove_all(path);
+        const auto root = std::filesystem::temp_directory_path() / ("ts2-config-test-" + std::to_string(std::random_device{}()));
+        expect(std::filesystem::create_directory(root), "failed to create isolated test directory");
+        check_client_options(root / "ToyStory2AP.ini");
+        std::filesystem::remove_all(root);
         std::cout << "Client INI cases passed.\n";
-        return 0;
     } catch (const std::exception& e) {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
         std::cerr << e.what() << '\n';
         return 1;
     }

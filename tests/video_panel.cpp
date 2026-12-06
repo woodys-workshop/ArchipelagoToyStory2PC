@@ -56,12 +56,6 @@ static LPARAM point_at(HWND edit, LONG index) {
     return MAKELPARAM(point.x + 1, point.y + 2);
 }
 
-static CHARRANGE selection(HWND edit) {
-    CHARRANGE range{};
-    SendMessageW(edit, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&range));
-    return range;
-}
-
 static void check_links(HWND edit) {
     auto press = [&](LPARAM xy) {
         const int before = opened;
@@ -84,7 +78,9 @@ static void check_links(HWND edit) {
     press(point_at(edit, video - 6));
     SendMessageW(edit, WM_MOUSEMOVE, MK_LBUTTON, into_video);
     SendMessageW(edit, WM_LBUTTONUP, 0, into_video);
-    assert(selection(edit).cpMin < video && selection(edit).cpMax > video && opened == 0);
+    CHARRANGE selected{};
+    SendMessageW(edit, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&selected));
+    assert(selected.cpMin < video && selected.cpMax > video && opened == 0);
     click(video + 20);
     assert(opened == 1);
     std::puts("F8: a drag selection, chat copies and file links ignored; one click opened the exact public HTTPS URL.");

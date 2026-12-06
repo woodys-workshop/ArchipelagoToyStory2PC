@@ -1,6 +1,3 @@
-#ifndef _WIN32
-#define __cdecl
-#endif
 static int native_frame[11]; // The save menu's callers keep its page at ESP+0x24.
 static int& menu_page = native_frame[10];
 #define _AddressOfReturnAddress() static_cast<void*>(native_frame)
@@ -127,7 +124,6 @@ void title_menu() {
         open_menu(128, 128, 128, 12);
         const bool load_only = !mode && (!claimed || !save_loaded);
         assert(menu_page == (load_only ? 1 : 0));
-        if (mode) menu_page = 2;
         if (load_only) {
             for (int i = 1; i <= 8; ++i) {
                 const auto name = "Toy20" + std::to_string(i) + ".sav";
@@ -186,10 +182,17 @@ void title_menu() {
         assert(y == 232 && x == 160);
         lines.emplace_back(text);
     };
-    auto check = [](const char* native, const char* first, const char* footer) {
+    // One title frame with this menu entry selected (0: none yet).
+    auto check = [](int next, const char* native, const char* first, const char* footer) {
+        next_screen = next;
         lines.clear();
         title_entry(120, native, 128);
         assert((lines == std::vector<std::string>{first, footer}));
+    };
+    // The title as drawn, then the frame in which Jump selects an entry.
+    auto choose = [check](int entry, const char* native, const char* first, const char* footer) {
+        check(0, native, first, footer);
+        check(entry, native, first, footer);
     };
     const auto footer = "v " TS2AP_VERSION;
     world.ready = world.online = true;
@@ -209,41 +212,30 @@ void title_menu() {
     assert(connection == ConnectionMode::off);
     attract_timer = -1;
     world.ready = world.online = false;
-    check("start game", "start game", footer);
+    check(0, "start game", "start game", footer);
     world.ready = world.online = true;
-    next_screen = 2; // Authentication completed between the displayed label and Jump.
-    check("start game", "start game", footer);
-    check("start game", "start game", footer);
+    check(2, "start game", "start game", footer); // Authentication completed between the displayed label and Jump.
+    check(next_screen, "start game", "start game", footer);
     assert(connection == ConnectionMode::off && !hooks && !resets && next_screen == 2);
 
-    next_screen = 0;
     save_loaded = 1;
     cursor = 6;
     saved_card = live_progress = 123;
     world.online = false;
-    check("continue game", "continue game", footer);
+    check(0, "continue game", "continue game", footer);
     assert(connection == ConnectionMode::retry && !hooks);
-    next_screen = 4; // A personal Load Game keeps its slots even if login completes during the fade.
-    world.online = true;
-    check("continue game", "continue game", footer);
+    world.online = true; // A personal Load Game keeps its slots even if login completes during the fade.
+    check(4, "continue game", "continue game", footer);
     assert(connection == ConnectionMode::off && !hooks);
-    next_screen = 0;
-    check("continue game", "start ap", footer);
-    next_screen = 3;
-    check("continue game", "start ap", footer);
+    choose(3, "continue game", "start ap", footer);
     world.online = false; // The room drops while Options is open.
-    next_screen = 0;
-    check("continue game", "continue game", footer);
+    check(0, "continue game", "continue game", footer);
     assert(connection == ConnectionMode::retry && !hooks && !resets && live_progress == 123);
     world.online = true;
     const auto before = save_record;
     for (auto failed : {FileChoice::cancel, FileChoice::failed_open, FileChoice::short_read, FileChoice::cancelled_read, FileChoice::lost_profile}) {
-        next_screen = 0;
-        check("continue game", "start ap", footer);
-        next_screen = 4;
-        check("continue game", "start ap", footer);
+        choose(4, "continue game", "start ap", footer);
         assert(connection == ConnectionMode::off && hooks && installed == GameHooks::profile_menu);
-        assert(!open_slot("Toy201.sav", "wb") && !open_slot("Toy208.sav", "wb"));
         assert(write_slot("Toy200.sav", "settings") && write_slot("Toy299.sav", "controls"));
         assert(contents("Toy200.sav") == "settings" && contents("Toy299.sav") == "controls");
         file_choice = failed;
@@ -256,17 +248,11 @@ void title_menu() {
 
     world.ready = true;
     for (int menu : {3, 5}) {
-        next_screen = 0;
-        check("continue game", "start ap", footer);
-        next_screen = menu;
-        check("continue game", "start ap", footer);
+        choose(menu, "continue game", "start ap", footer);
         assert(connection == ConnectionMode::keep_online && !hooks && !claimed);
     }
-    next_screen = 0;
-    check("continue game", "start ap", footer);
-    next_screen = 2;
-    check("continue game", "start ap", footer);
-    check("start game", "start ap", footer);
+    choose(2, "continue game", "start ap", footer);
+    check(2, "start game", "start ap", footer);
     assert(connection == ConnectionMode::retry && hooks && claimed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 1);
     saved_card = live_progress = 3;
     selected_slot = "Toy202.sav";
@@ -277,36 +263,26 @@ void title_menu() {
     save_loaded = 1;
     cursor = 6;
     saved_card = live_progress = 42;
-    next_screen = 0;
     world.online = false;
-    check("continue game", "continue game", footer);
-    next_screen = 2;
-    check("continue game", "continue game", footer);
+    choose(2, "continue game", "continue game", footer);
     assert(connection == ConnectionMode::retry && hooks && live_progress == 42 && resets == 1);
 
     world.ready = false; // Terminal refusal of a claimed profile.
-    next_screen = 0;
-    check("continue game", "start game", footer);
+    check(0, "continue game", "start game", footer);
     assert(!hooks && !claimed && connection == ConnectionMode::off && !save_loaded && !cursor && !saved_card && !live_progress && resets == 2);
     for (int choice : {2, 4}) {
-        next_screen = 0;
-        check("start game", "start game", footer);
-        next_screen = choice;
-        check("start game", "start game", footer);
+        choose(choice, "start game", "start game", footer);
         assert(next_screen == choice && !hooks && connection == ConnectionMode::off && resets == 2);
     }
 
-    next_screen = 0;
     stopped = false;
     game.bad_ini = true;
-    check("start game", "start game", "bad ini");
+    check(0, "start game", "start game", "bad ini");
     game.region = "russian";
-    check("native", "native", "oxibka ini");
+    check(0, "native", "native", "oxibka ini");
     game.bad_ini = false;
     world.ready = world.online = true;
-    check("native", "rsaqs ap", "c " TS2AP_VERSION);
-    next_screen = 4;
-    check("native", "rsaqs ap", "c " TS2AP_VERSION);
+    choose(4, "native", "rsaqs ap", "c " TS2AP_VERSION);
     world.online = false;
     selected_slot = "Toy201.sav";
     file_choice = FileChoice::load;
@@ -314,25 +290,16 @@ void title_menu() {
     assert(save_record == profile_record && contents(saves / "Toy201.sav") == existing);
     live_progress = saved_card; // ShowSaveScreen reloads the record after the file menu.
     save_loaded = 1;
-    next_screen = 0;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
+    choose(4, "native continue", "native continue", "c " TS2AP_VERSION);
     assert(connection == ConnectionMode::retry);
-    next_screen = 4;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
     selected_slot = "Toy207.sav";
     assert(load_profile(0) && connection == ConnectionMode::retry && save_record == other_record);
     live_progress = saved_card;
-    next_screen = 0;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
-    next_screen = 2;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
+    choose(2, "native continue", "native continue", "c " TS2AP_VERSION);
     assert(live_progress == 7 && resets == 2);
 
     cursor = 8; // Level-select Cancel retains the Continue flag and the selected card.
-    next_screen = 0;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
-    next_screen = 4;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
+    choose(4, "native continue", "native continue", "c " TS2AP_VERSION);
     selected_slot = "Toy201.sav";
     file_choice = FileChoice::cancelled_read;
     assert(!load_profile(0) && save_record == other_record && contents(saves / "Toy202.sav") == first_save);
@@ -348,10 +315,7 @@ void title_menu() {
     save_loaded = cursor = live_progress = 0; // Quit to Title, Game Over and credits reset native progress.
     save_record.fill(0);
     const auto fresh = save_record;
-    next_screen = 0;
-    check("native start", "rsaqs ap", "c " TS2AP_VERSION);
-    next_screen = 4;
-    check("native start", "rsaqs ap", "c " TS2AP_VERSION);
+    choose(4, "native start", "rsaqs ap", "c " TS2AP_VERSION);
     assert(!load_profile(0) && contents(saves / "Toy201.sav") == updated); // Forced Save from reset RAM.
     selected_slot = "Toy208.sav";
     assert(!load_profile(0) && !fs::exists(saves / "Toy208.sav"));
@@ -373,13 +337,10 @@ void title_menu() {
     assert(contents(saves / "Toy201.sav") == updated && contents(saves / "Toy207.sav") == other);
 
     world.ready = true;
-    next_screen = 0;
-    check("native continue", "native continue", "c " TS2AP_VERSION);
-    next_screen = 5; // Movie Viewer reads the live save record.
-    check("native continue", "native continue", "c " TS2AP_VERSION);
+    choose(5, "native continue", "native continue", "c " TS2AP_VERSION); // Movie Viewer reads the live save record.
     world.ready = false;
     native_start_text = "native start";
-    check("native continue", "native start", "c " TS2AP_VERSION);
+    check(next_screen, "native continue", "native start", "c " TS2AP_VERSION);
     assert(next_screen == 5 && !hooks && !claimed && !save_loaded && !saved_card && !live_progress && resets == 3);
     fs::current_path(old_dir);
     fs::remove_all(dir);

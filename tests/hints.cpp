@@ -165,13 +165,10 @@ int main() {
     close_hints_menu(); // The font disappeared on the open Rex page.
     assert(frame(cancel | jump) == (cancel | jump) && lines == Lines{menu});
 
-    // A new pause starts on the first native row. Item Feed is available even without Rex or a mission draw.
-    native_row = 0;
-    assert(frame(jump) == jump && lines == Lines{menu});
+    // Item Feed is available even without Rex or a mission draw.
     native_page = 3;
     assert(frame(down) == down && lines.empty());
     native_page = 0;
-    native_row = 3;
     state.options["rexsanity"] = 1;
     frame(down);
     assert(frame(jump) == 0 && (lines == Lines{menu, selected_missions, feed}));
@@ -181,6 +178,8 @@ int main() {
     frame(cancel);
     state.options["rexsanity"] = 2;
     assert(frame(jump) == 0 && (lines == Lines{menu, selected_rex, feed}));
+    native_row = 0; // A new pause starts on the first native row and closes the list.
+    assert(frame(jump) == jump && lines == Lines{menu});
     state.ready = false;
     assert(frame(down) == down && lines.empty());
     state.ready = true;

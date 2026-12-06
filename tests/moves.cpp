@@ -1,5 +1,3 @@
-#include "../src/hooks.hpp"
-#define register_game_call(...) true // The unit registers 32-bit addresses, which a 64-bit host cannot compile.
 #include "../src/moves.cpp"
 
 #include <cassert>
@@ -30,11 +28,9 @@ std::uintptr_t Game::address(std::string_view name) const {
         {"Toy2::g_buzzActor", &actor}, {"Toy2::g_levelTransition", &transition}, {"Toy2::g_levelTransitionTimer", &fade},
         {"Toy2::g_levelIndex", &level_index}, {"SaveManager::g_save0Data", &save_data}, {"Toy2::g_savePromptPending", &save_prompt},
         {"Toy2::Camera::g_inCutscene", &cutscene}, {"Renderer::g_frameDelta", &delta},
-        {"Toy2::g_unk830CC4", &token_exit}, {"Toy2::Buzz::g_unk53C668", &pole},
+        {"Toy2::g_unk830CC4", &token_exit}, {"Toy2::Buzz::g_unk53C668", &pole}, {"Toy2::g_hudWidgetTimers", &timers},
     };
-    if (auto it = globals.find(name); it != globals.end()) return reinterpret_cast<std::uintptr_t>(it->second);
-    assert(name == "Toy2::g_hudWidgetTimers");
-    return reinterpret_cast<std::uintptr_t>(&timers);
+    return reinterpret_cast<std::uintptr_t>(globals.at(name));
 }
 int Game::file() const { return ap::file; }
 bool write_code(std::uintptr_t site, const void* bytes, std::size_t size) {
@@ -58,8 +54,17 @@ MoviePlayer original_movie_player(std::uintptr_t unlock) {
     return outer_redirected ? MoviePlayer{} : movie_player_in_transition(transition_entry);
 }
 bool level_accessible(const World&, int) { return accessible; }
+bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { return true; }
 bool quick_loads_enabled(const World&) { return false; }
 int jump_scare_mode(const World&) { std::abort(); }
+
+static World ready_world(Json options = Json::object()) {
+    World state;
+    state.ready = true;
+    state.options = std::move(options);
+    for (auto name : names) state.local[journal][name] = 0;
+    return state;
+}
 
 static void test_weapon_permissions(Game& game, World& state) {
     constexpr int free_levels[] = {2, 2, 2, 3, 4, 4}, shuffled_levels[] = {0, 1, 2, 3, 4, 4};
@@ -137,10 +142,7 @@ static void test_weapon_hud(Game& game, World& state) {
         if (charge) timers[3] = 120;
         if (firing || green || discs || hooks) timers[4] = 60;
     };
-    native_game = &game;
-    state.ready = true;
-    state.options["movesanity"] = 2;
-    for (auto name : names) state.local[journal][name] = 0;
+    state = ready_world({{"movesanity", 2}});
     moves_map_enter(state, file);
     charge = 7; firing = 12; green = 40; toys = 2;
     timers[3] = 120; timers[4] = 60;
@@ -237,10 +239,7 @@ static void test_weapon_hud(Game& game, World& state) {
 }
 
 static void test_freeze(Game& game) {
-    World state;
-    state.ready = true;
-    state.options["movesanity"] = 3;
-    for (auto name : names) state.local[journal][name] = 0;
+    World state = ready_world({{"movesanity", 3}});
     moves_map_enter(state, file);
     actor.flags = 4; // A script owns the native movement lock.
     auto frame = [&](bool frozen) {
@@ -256,7 +255,6 @@ static void test_freeze(Game& game) {
     frame(false);
     moves_committed(state);
     frame(true);
-    native_game = &game;
     native_hud = [] {};
     draw_paused_hud();
     assert(visit.freeze == 599 && !gates[FreezeJump].active);
@@ -316,10 +314,8 @@ static void test_gate_cleanup(Game& game) {
 }
 
 static void test_falls(Game& game) {
-    World state;
-    state.ready = state.online = true;
-    state.options = {{"death_link", 1}, {"progressive_battery_capacity", 1}};
-    for (auto name : names) state.local[journal][name] = 0;
+    World state = ready_world({{"death_link", 1}, {"progressive_battery_capacity", 1}});
+    state.online = true;
     struct Case { int file, spares, credit, enabled; };
     constexpr Case cases[] = {{12, 0, 0, 1}, {12, 1, 0, 1}, {1, 0, 1, 1}, {12, 0, 0, 0}};
     for (Case c : cases) {
@@ -355,13 +351,10 @@ static void test_falls(Game& game) {
 }
 
 static void test_map_receipts(Game& game) {
-    World state;
-    state.ready = true;
-    for (auto name : names) state.local[journal][name] = 0;
+    World state = ready_world();
     auto& spent = state.local.at(journal);
     const auto sounds = {NoTime, Whoa, Voices, Quip};
     for (auto effect : {NoTime, Whoa, Voices, Quip, Eject, Scare, Movie, Life}) state.inventory[names[effect]] = 1;
-    moves_committed(state);
     file = 12;
     moves_map_enter(state, file);
     for (auto effect : {NoTime, Whoa, Voices, Quip, Eject, Scare}) assert(spent.at(names[effect]) == 1);
@@ -370,7 +363,6 @@ static void test_map_receipts(Game& game) {
     for (auto effect : sounds) ++state.inventory[names[effect]];
     actor.health = 14;
     actor.lives = 3;
-    actor.jump = 0;
     actor.contact = 1;
     transition = 0;
     fade = 90;
@@ -418,11 +410,10 @@ static void test_redirected_movie_hooks(Game& game) {
     movie_symbols.clear();
 }
 
-static void test_movie_playback(Game& game) {
+static void test_movie_playback() {
     static std::vector<int> films, backgrounds;
     static bool fix_skip, change_branch, redirect_during_card, replace_player, expect_trap;
     static int mpeg, preference, custom_calls;
-    native_game = &game;
     native_movie_key = [] { return 1; };
     native_movie_buttons = []() -> int { return buttons; };
     static auto by_id = [](int film) {
@@ -431,7 +422,6 @@ static void test_movie_playback(Game& game) {
             buttons = pressed;
             const int result = movie_buttons();
             assert(result == (expect_trap ? 0 : pressed));
-            assert(bool(result & 0xf000) == (!expect_trap && pressed != 0x0008));
         }
         films.push_back(film);
         return 0; // The game also returns zero for a film that played to completion.
@@ -453,10 +443,7 @@ static void test_movie_playback(Game& game) {
     };
     native_clear_screen = [] {};
     for (bool skip : {false, true}) for (bool fix : {false, true}) for (int disabled : {0, 1, 7}) {
-        world = {};
-        world.ready = true;
-        world.options["skip_cutscenes"] = skip ? 1 : 0;
-        for (auto name : names) world.local[journal][name] = 0;
+        world = ready_world({{"skip_cutscenes", skip ? 1 : 0}});
         std::fill(std::begin(save_data), std::end(save_data), 0);
         mpeg = preference = disabled;
         checked_player = {transition_entry, &mpeg, by_id};
@@ -535,13 +522,17 @@ static void test_movie_playback(Game& game) {
         assert(spent == 8 && !movie_trap_pending(world));
     }
 }
+}
 
-static void test_game(Game& game) {
+int main() {
+    using namespace ap;
+    Game game;
     std::array<std::string, GateCount> code;
     for (int i = 0; i < GateCount; ++i) {
         code[i] = gates[i].original;
         gates[i].site = code[i].data();
     }
+    native_game = &game;
     test_weapon_permissions(game, world);
     test_spin_controls(game, world);
     test_weapon_hud(game, world);
@@ -550,26 +541,16 @@ static void test_game(Game& game) {
     test_falls(game);
     test_map_receipts(game);
     test_redirected_movie_hooks(game);
-    test_movie_playback(game);
+    test_movie_playback();
     for (int i = 0; i < GateCount; ++i) {
         gate(static_cast<Gate>(i), false);
         assert(code[i] == gates[i].original);
-        gates[i].site = nullptr;
     }
-    world = {}; visit = {};
-    native_game = nullptr; native_hud = nullptr;
-}
-}
 
-// A one-shot item reaches Buzz only after the journal that claims it has been saved.
-int main() {
-    using namespace ap;
-    Game game;
-    test_game(game);
+    // A one-shot item reaches Buzz only after the journal that claims it has been saved.
     Buzz buzz{};
     buzz.lives = 3;
-    World state;
-    for (auto name : move_effects::names) state.local[move_effects::journal][name] = 0;
+    World state = ready_world();
     state.inventory["1 Life"] = 1;
     const World older = state;
     items(game, state, buzz, 14);

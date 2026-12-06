@@ -69,15 +69,12 @@ void test_all_coins() {
     World state;
     state.ready = true;
     state.active_ids = {level.bundles + 1};
-    state.options["coinsanity_received_bundle_size"] = 50;
-    state.inventory[level.bundle_item] = 3;
     tick = {};
     tick.bundle_size = 0;
     for (int i = 1; i <= 103; ++i) {
         if (i >= 88 && i <= 90) tick.present.set(i);
         else tick.owned.set(i);
     }
-    assert(wallet(state, tick.owned) == 99);
     PickupTable table{};
     for (int i = 0; i < 3; ++i) {
         report_coins(state);

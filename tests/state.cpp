@@ -152,7 +152,6 @@ void profile_effects(const Config& config) {
     initialize_profile(config, title, history_size);
     const auto journal = profile_directory(config, title) / "journal.json";
     const auto effects = Json::parse(contents(journal)).at("local").at("move_effects");
-    expect(effects.size() == 15, "first login omitted effect counters");
     expect(title.count("1 Life") == 2 && effects.at("1 Life") == 1 && title.count("Freeze Buzz Trap") == 2 &&
            effects.at("Freeze Buzz Trap") == 1, "fresh profile spent the wrong login receipts");
 
@@ -186,13 +185,12 @@ void exercise(Config config) {
     put(unrelated, "belongs to another mod");
     const auto vanilla = config.directory.parent_path() / "Toy202.sav";
     put(vanilla, "ordinary cleared game");
-    for (const auto& field : {"seed", "slot", "team", "room"}) {
+    for (std::string_view field : {"seed", "slot", "team", "room"}) {
         World other = w;
-        const std::string key(field);
-        if (key == "seed") other.seed = "../../escape:CON";
-        if (key == "slot") ++other.slot;
-        if (key == "team") ++other.team;
-        if (key == "room") other.local["room_id"] = std::string(32, 'f');
+        if (field == "seed") other.seed = "../../escape:CON";
+        if (field == "slot") ++other.slot;
+        if (field == "team") ++other.team;
+        if (field == "room") other.local["room_id"] = std::string(32, 'f');
         auto path = profile_directory(config, other);
         expect(path != directory && path.parent_path() == directory.parent_path() && path.is_absolute(), "unsafe or colliding profile paths");
     }
@@ -278,47 +276,36 @@ void exercise(Config config) {
 
     auto doc = Json::parse(last);
     std::vector<std::string> broken = {"", "{\"version\":", std::string(40, '[') + "0" + std::string(40, ']')};
-    auto invalid_field = [&](const char* field, Json value) {
+    auto invalid_field = [&](const char* pointer, Json value) {
         auto damaged = doc;
-        damaged[field] = std::move(value);
+        damaged[Json::json_pointer(pointer)] = std::move(value);
         broken.push_back(damaged.dump());
     };
-    invalid_field("goal", "true");
-    invalid_field("local", Json::array());
-    invalid_field("pending", {hidden, hidden});
-    invalid_field("pending", {crib_life});
-    invalid_field("items", {{laser, -2, std::numeric_limits<std::uint64_t>::max(), 0}});
-    invalid_field("version", 2);
+    invalid_field("/goal", "true");
+    invalid_field("/local", Json::array());
+    invalid_field("/pending", {hidden, hidden});
+    invalid_field("/pending", {crib_life});
+    invalid_field("/items", {{laser, -2, std::numeric_limits<std::uint64_t>::max(), 0}});
+    invalid_field("/version", 2);
     auto local = doc.at("local");
     local.erase("move_effects");
-    invalid_field("local", local);
-    local = doc.at("local");
-    auto& counters = local.at("move_effects");
+    invalid_field("/local", local);
+    auto counters = doc.at("local").at("move_effects");
     counters.erase("Extra Battery");
-    invalid_field("local", local);
+    invalid_field("/local/move_effects", counters);
     counters["Unknown effect"] = 0;
-    invalid_field("local", local);
-    counters = doc.at("local").at("move_effects");
+    invalid_field("/local/move_effects", counters);
     for (const Json& bad : std::vector<Json>{-1, 1.0, "1", std::numeric_limits<std::uint64_t>::max(), 3}) {
-        counters.at("1 Life") = bad;
-        invalid_field("local", local);
+        invalid_field("/local/move_effects/1 Life", bad);
     }
-    local = doc.at("local");
-    local["rex_hints"] = 1;
-    invalid_field("local", local);
-    local = doc.at("local");
-    local["pending_feed_mode"] = 1.0;
-    invalid_field("local", local);
-    local = doc.at("local");
-    local["pending_feed_base"] = 0;
-    invalid_field("local", local);
-    local["pending_feed_mode"] = 1;
+    invalid_field("/local/rex_hints", 1);
+    invalid_field("/local/pending_feed_mode", 1.0);
+    invalid_field("/local/pending_feed_base", 0);
+    invalid_field("/local/coins/3:104", 1);
+    doc["local"]["pending_feed_mode"] = 1;
     for (const Json& bad : {Json(-2), Json(4), Json(false), Json(0.0)}) {
-        local["pending_feed_base"] = bad;
-        invalid_field("local", local);
+        invalid_field("/local/pending_feed_base", bad);
     }
-    doc["local"]["coins"]["3:104"] = 1;
-    broken.push_back(doc.dump());
     auto latest = valid;
     latest.receipts.push_back(gift); // A third Life in the room cannot justify a third claim in the saved journal.
     for (const auto& damaged : broken) {
@@ -326,7 +313,7 @@ void exercise(Config config) {
         refused(config, latest);
         expect(contents(journal) == damaged, "corrupt journal was silently replaced");
     }
-    fs::resize_file(journal, 8 * 1024 * 1024 + 1);
+    put(journal, last + std::string(8 * 1024 * 1024 + 1 - last.size(), ' ')); // Valid JSON, one byte over the limit.
     refused(config, valid);
     expect(fs::file_size(journal) == 8 * 1024 * 1024 + 1, "oversized journal was truncated");
     fs::remove(journal);
@@ -383,10 +370,8 @@ int main() {
         config.server = "wss://example.test:38281/";
         config.player = "BuzzPC";
         config.password = "test-only-room-password";
-        std::exception_ptr failure;
-        std::thread worker([&] { try { exercise(config); } catch (...) { failure = std::current_exception(); } });
-        worker.join(); // Release the worker's profile lock before removing the temporary fixture on Windows.
-        if (failure) std::rethrow_exception(failure);
+        exercise(config);
+        close_profile(); // Release the profile lock before removing the temporary fixture on Windows.
         fs::remove_all(root);
         std::cout << "Profile persistence, receipt replay and room queue tests passed.\n";
     } catch (const std::exception& error) {

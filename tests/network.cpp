@@ -129,7 +129,7 @@ void blocked_room_socket(bool upgrade) {
             assert(Clock::now() < deadline && client.wait_for(150ms) == std::future_status::timeout);
         } while (sent != previous);
     }
-    const auto deadline = Clock::now() + 1s;
+    const auto deadline = Clock::now() + 2s; // During the upgrade, libcurl can take its whole 1 s poll to notice the revoked visit.
     set_connection_mode(ConnectionMode::off);
     set_connection_mode(ConnectionMode::retry);
     assert(Clock::now() < deadline && client.wait_until(deadline) == std::future_status::ready);

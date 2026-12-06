@@ -29,28 +29,24 @@ struct Scene { char prefix[0x4c]; Link* links; int count; } scene{ {}, &link, 1 
 const char* levels[] = {"", "Andy's House", "Andy's Neighborhood", "Slime Time", "Construction Yard", "Alleys and Gullies",
                         "Bombs Away!", "Al's Toy Barn", "Al's Space Land", "Toy Barn Encounter", "Elevator Hop", "Al's Penthouse",
                         "The Evil Emperor Zurg", "Airport Infiltration", "Tarmac Trouble", "Prospector Showdown"};
-int stage_calls, stage_during, cull_calls, record, rex_slot;
+int stage_calls, stage_during, cull_calls, record, rex_slot, area_during;
 Path* path_seen;
 void on_stage(int f) { assert(f == file); ++stage_calls; stage_during = arena; }
 
-template<class T> T read(int slot, int offset) {
-    T value;
-    std::memcpy(&value, slots[slot] + offset, sizeof(T));
-    return value;
-}
-template<class T> void write(int slot, int offset, T value) { std::memcpy(slots[slot] + offset, &value, sizeof(T)); }
+template<class T> T& field(int slot, int offset) { return *reinterpret_cast<T*>(slots[slot] + offset); }
 void actor(int slot, int kind, int phase = 1) {
-    write(slot, 0x14, static_cast<std::int16_t>(kind));
-    write(slot, 0x40, static_cast<std::uint16_t>(0x83));
-    write(slot, 0x7e, static_cast<std::int16_t>(phase));
+    field<std::int16_t>(slot, 0x14) = kind;
+    field<std::uint16_t>(slot, 0x40) = 0x83;
+    field<std::int16_t>(slot, 0x7e) = phase;
 }
-bool hidden(int slot) { return read<std::uint16_t>(slot, 0x40) & 0x2000; }
+bool hidden(int slot) { return field<std::uint16_t>(slot, 0x40) & 0x2000; }
 
 void on_cull(void*) {
     ++cull_calls;
+    area_during = field<std::int8_t>(rex_slot, 0x6c);
     for (int i = 0; i < 64; ++i) {
-        auto flags = read<std::uint16_t>(i, 0x40);
-        write(i, 0x40, static_cast<std::uint16_t>((flags & ~0x2000u) | 1));
+        auto& flags = field<std::uint16_t>(i, 0x40);
+        flags = (flags & ~0x2000u) | 1;
     }
 }
 std::string spoken;
@@ -66,17 +62,13 @@ void on_dialogue(int slot, int rec, const char* text, int, int, int) {
 const int* dialogue_floor = nullptr;
 void on_cutscene() {
     path_seen = paths[record];
-    if (dialogue_floor) write(script[6], 4, *dialogue_floor);
+    if (dialogue_floor) field<int>(script[6], 4) = *dialogue_floor;
 }
 
-using Stage = void (*)(int);
-using Cull = void (*)(void*);
-using Cutscene = void (*)();
-using Dialogue = void (*)(int, int, const char*, int, int, int);
-Stage stage;
-Cull cull;
-Cutscene cutscene;
-Dialogue dialogue;
+decltype(&on_stage) stage;
+decltype(&on_cull) cull;
+decltype(&on_cutscene) cutscene;
+decltype(&on_dialogue) dialogue;
 void begin() { souls_frame(game, world, false); }
 void end() { souls_frame(game, world, true); }
 
@@ -98,7 +90,7 @@ void actors_and_arenas() {
     begin(); cull(nullptr); stage(file);
     assert(cull_calls == 1 && hidden(6) && !hidden(1) && hidden(26) && hidden(0));
     assert(stage_calls == 1 && stage_during == 200 && arena == 0);
-    assert(read<std::int16_t>(1, 0x7e) == 102 && read<std::int16_t>(26, 0x7e) == 10);
+    assert(field<std::int16_t>(1, 0x7e) == 102 && field<std::int16_t>(26, 0x7e) == 10);
     end(); world.inventory["Soul of Sarge"]++; world.inventory["Soul of Zurg Kite"]++;
     world.options["missing_toy_souls"] = 1;
     begin(); cull(nullptr); stage(file);
@@ -115,10 +107,10 @@ void actors_and_arenas() {
     actor(7, 30); actor(16, 25, 20); actor(17, 24, 0);
     world.options = {{"lock_souls",1}, {"enemy_souls",1}};
     begin(); cull(nullptr);
-    assert(hidden(7) && hidden(16) && hidden(17) && read<std::int16_t>(7, 0x7e) == 1);
+    assert(hidden(7) && hidden(16) && hidden(17) && field<std::int16_t>(7, 0x7e) == 1);
     end(); world.inventory["Soul of Plane"]++;
     begin(); cull(nullptr);
-    assert(hidden(7) && !hidden(16) && !hidden(17) && read<std::int16_t>(17, 0x7e) == 0);
+    assert(hidden(7) && !hidden(16) && !hidden(17) && field<std::int16_t>(17, 0x7e) == 0);
 
     setup(3); actor(0, 16, 99); world.options["boss_souls"] = 1;
     begin(); cull(nullptr); stage(file);
@@ -133,7 +125,7 @@ void actors_and_arenas() {
     begin(); cull(nullptr); stage(file); assert(stage_calls == 0 && hidden(0));
     end(); world.inventory["Soul of Toy Barn Encounter"]++;
     begin(); cull(nullptr); stage(file);
-    assert(stage_calls == 1 && !hidden(0) && hidden(8) && read<std::int16_t>(8, 0x7e) == 4);
+    assert(stage_calls == 1 && !hidden(0) && hidden(8) && field<std::int16_t>(8, 0x7e) == 4);
     assert(!boss_souls_ready(world, file));
     for (auto name : {"Bouncer Zurg Robot", "Propeller Zurg Robot", "Zurg Car", "Floating Zurg Robot", "Zurg Soldier"})
         world.inventory[std::string("Soul of ") + name]++;
@@ -167,13 +159,13 @@ void final_showdown() {
     assert(world.pending_ids.empty() && !world.finished);
 }
 
-void arrange_rex(int f, int slot, int rec, int count) {
+void arrange_rex(int f, int slot, int rec, int count, int spot = 0) {
     setup(f); rex_slot = slot; record = rec; actor(slot, 62);
     ordinary = {}; ordinary.count = count; ordinary.type = rec;
     for (int i = 0; i < count; ++i) ordinary.points[i] = {1000 + 70*i, 60 + i, -1800 - 3*i};
     paths[rec] = &ordinary;
-    world.options["rexsanity"] = 1;
-    for (int level = 1; level <= 15; ++level) if (level % 3) world.options["rex_spots"][levels[level]] = 1;
+    world.options["rexsanity"] = spot ? 2 : 1;
+    if (spot) world.options["rex_spots"][levels[f]] = spot;
     world.locations[std::string(levels[file]) + " - Talk to Rex"] = file;
     world.active_ids = {file};
 }
@@ -210,50 +202,47 @@ void rex_placements() {
     meshes[20] = {{0,3200,0},1,1,{}}; platforms[1].mesh = 20;
     meshes[8] = {{640,64,128},0,1,{}}; platforms[0].mesh = 8;
     for (const auto& [f, slot, rec, points] : scenes) {
-        arrange_rex(f, slot, rec, points);
-        world.options["rexsanity"] = 2;
+        arrange_rex(f, slot, rec, points, 1);
         std::array<Point,5> placed{};
         for (int n = 1; n <= 5; ++n) {
             world.options["rex_spots"][levels[f]] = n; bars = 0;
-            begin(); auto at = read<Point>(rex_slot, 0); placed[n-1] = at;
-            assert(same(at, read<Point>(rex_slot, 0x50)) && same(at, read<Point>(rex_slot, 0x5c)) && yell == 600);
+            begin(); auto at = field<Point>(rex_slot, 0); placed[n-1] = at;
+            assert(same(at, field<Point>(rex_slot, 0x50)) && same(at, field<Point>(rex_slot, 0x5c)) && yell == 600);
             for (int i = 0; i < n - 1; ++i) assert(!same(at, placed[i]));
             talk(); assert(paths[record] == &ordinary && path_seen != &ordinary && world.pending_ids.count(f));
             assert(same(at, {32*path_seen->points[1].x, 32*path_seen->points[1].y, 32*path_seen->points[1].z}));
             auto* translated = path_seen;
             cutscene(); assert(path_seen == translated && paths[record] == &ordinary);
             script[6] = -1; cutscene(); assert(path_seen == &ordinary);
-            end(); begin(); assert(same(read<Point>(rex_slot, 0), at)); end();
+            end(); begin(); assert(same(field<Point>(rex_slot, 0), at)); end();
         }
     }
-    arrange_rex(14, 47, 10, 30);
-    world.options["rexsanity"] = 2; world.options["rex_spots"][levels[14]] = 4;
+    arrange_rex(14, 47, 10, 30, 4);
     meshes[8] = {{320,64,128},0,1,{}}; platforms[0].mesh = 8; platforms[0].flags = 8;
-    begin(); auto before = read<Point>(rex_slot, 0); talk(); cutscene(); end();
+    begin(); auto before = field<Point>(rex_slot, 0); talk(); cutscene(); end();
     camera_targets.fill(before);
-    meshes[8].origin.x += 3200; begin(); auto moved = read<Point>(rex_slot, 0); cutscene(); end();
+    meshes[8].origin.x += 3200; begin(); auto moved = field<Point>(rex_slot, 0); cutscene(); end();
     assert(same(moved, {before.x + 3200, before.y, before.z}));
     assert(same(camera_targets[2], moved));
-    meshes[8].origin.z += 6400;
+    meshes[8].origin.z += 6400; field<std::int8_t>(rex_slot, 0x6c) = 5;
     begin(); meshes[8].origin.z += 3200; cull(nullptr);
-    assert(same(read<Point>(rex_slot, 0x50), {moved.x, moved.y, moved.z + 9600})); end();
+    assert(area_during == 0 && field<std::int8_t>(rex_slot, 0x6c) == 5); // The plane spot is in view from every area.
+    assert(same(field<Point>(rex_slot, 0x50), {moved.x, moved.y, moved.z + 9600})); end();
     script[6] = 39;
     platforms[0].angle[1] = 4096;
-    begin(); cutscene(); assert(!same(moved, read<Point>(rex_slot, 0)) && same(camera_targets[2], moved)); end();
+    begin(); cutscene(); assert(!same(moved, field<Point>(rex_slot, 0)) && same(camera_targets[2], moved)); end();
     world.pending_ids.clear(); bars = 0;
     meshes[8].tree = 0; begin(); cull(nullptr); talk();
     assert(hidden(rex_slot) && world.pending_ids.empty());
 }
 
 void arena_and_rex_dialogue(int file, int slot, int path, int spot, int boss, int boss_path) {
-    arrange_rex(file, slot, path, 30);
-    world.options["rexsanity"] = 2;
-    world.options["rex_spots"][levels[file]] = spot;
+    arrange_rex(file, slot, path, 30, spot);
     begin();
-    write(rex_slot, 0x40, static_cast<std::uint16_t>(0x203));
+    field<std::uint16_t>(rex_slot, 0x40) = 0x203;
     stage(file);
     assert(stage_during == -1 && arena == 0);
-    write(rex_slot, 0x40, static_cast<std::uint16_t>(3));
+    field<std::uint16_t>(rex_slot, 0x40) = 3;
     talk(); stage(file); cutscene();
     assert(stage_during == -1 && arena == 0 && path_seen != &ordinary && script[6] == rex_slot);
     bars = subtitles = 0;
@@ -265,20 +254,18 @@ void arena_and_rex_dialogue(int file, int slot, int path, int spot, int boss, in
 }
 
 void relocated_rex_keeps_authored_height() {
-    arrange_rex(11, 12, 20, 18);
-    world.options["rexsanity"] = 2;
-    world.options["rex_spots"][levels[11]] = 4;
+    arrange_rex(11, 12, 20, 18, 4);
     begin(); talk();
-    const int height = read<int>(rex_slot, 0x54);
+    const int height = field<int>(rex_slot, 0x54);
     int ground = std::numeric_limits<int>::min();
     dialogue_floor = &ground;
-    cutscene(); assert(read<int>(rex_slot, 4) == height);
+    cutscene(); assert(field<int>(rex_slot, 4) == height);
     ground = height + 327648;
-    cutscene(); assert(read<int>(rex_slot, 4) == height);
+    cutscene(); assert(field<int>(rex_slot, 4) == height);
     script[6] = script[12] = 0;
-    cutscene(); assert(read<int>(0, 4) == ground);
+    cutscene(); assert(field<int>(0, 4) == ground);
     end(); bars = 0; world.options["rexsanity"] = 1;
-    begin(); talk(); cutscene(); assert(read<int>(rex_slot, 4) == ground);
+    begin(); talk(); cutscene(); assert(field<int>(rex_slot, 4) == ground);
     dialogue_floor = nullptr; end();
 }
 } // namespace
@@ -286,7 +273,6 @@ void relocated_rex_keeps_authored_height() {
 int Game::file() const { return ap::file; }
 bool save_binding_ready() { return bound; }
 void moves_committed(const World&) {}
-void log(std::string_view, std::string_view) {}
 
 std::uintptr_t Game::address(std::string_view name) const {
     static const std::map<std::string_view, std::uintptr_t> symbols = {
@@ -313,10 +299,10 @@ std::uintptr_t Game::address(std::string_view name) const {
 }
 
 bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintptr_t replacement, std::string&) {
-    if (original == reinterpret_cast<std::uintptr_t>(on_cull) && site == 2000 + 0xfc) cull = reinterpret_cast<Cull>(replacement);
-    else if (original == reinterpret_cast<std::uintptr_t>(on_stage) && site == 1000 + 0x1a1) stage = reinterpret_cast<Stage>(replacement);
-    else if (original == reinterpret_cast<std::uintptr_t>(on_cutscene) && site == 1000 + 0x152) cutscene = reinterpret_cast<Cutscene>(replacement);
-    else if (original == reinterpret_cast<std::uintptr_t>(on_dialogue) && site == 3000 + 0x180) dialogue = reinterpret_cast<Dialogue>(replacement);
+    if (original == reinterpret_cast<std::uintptr_t>(on_cull) && site == 2000 + 0xfc) cull = reinterpret_cast<decltype(cull)>(replacement);
+    else if (original == reinterpret_cast<std::uintptr_t>(on_stage) && site == 1000 + 0x1a1) stage = reinterpret_cast<decltype(stage)>(replacement);
+    else if (original == reinterpret_cast<std::uintptr_t>(on_cutscene) && site == 1000 + 0x152) cutscene = reinterpret_cast<decltype(cutscene)>(replacement);
+    else if (original == reinterpret_cast<std::uintptr_t>(on_dialogue) && site == 3000 + 0x180) dialogue = reinterpret_cast<decltype(dialogue)>(replacement);
     else return false;
     return true;
 }

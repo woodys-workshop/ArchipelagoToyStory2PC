@@ -12,75 +12,61 @@ namespace {
 using ap::Id;
 using ap::Json;
 using ap::World;
+using ap::collectibles::toy_levels;
 
 constexpr const char* house = "Andy's House";
 constexpr const char* race = "Andy's House - Race Token";
 
-// DataPackage entries used by the default solo and mixed-slot fixtures.
-struct Level {
-    const char* name;
-    int bundle_checks;
-    Id hamm, rex;
-    const char* part;
-};
-constexpr Level levels[] = {
-    {house, 19, 1966212165, 1966212187, "Ear"},
-    {"Andy's Neighborhood", 20, 1966212287, 1966212304, nullptr},
-    {"Construction Yard", 15, 1966212383, 1966212402, "Eye"},
-    {"Alleys and Gullies", 21, 1966212506, 1966212525, nullptr},
-    {"Al's Toy Barn", 15, 1966212600, 1966212619, "Arm"},
-    {"Al's Space Land", 18, 1966212709, 1966212726, nullptr},
-    {"Elevator Hop", 13, 1966212796, 1966212809, "Foot"},
-    {"Al's Penthouse", 15, 1966212882, 1966212901, nullptr},
-    {"Airport Infiltration", 15, 1966212976, 1966212992, "Mouth"},
-    {"Tarmac Trouble", 18, 1966213081, 1966213098, nullptr},
-};
-
 // One location of each family that both fixtures leave off, with the options that turn it on in the solo room.
-struct Family { const char* location; Id id; Json on; };
+struct Family { const char* location; Json on; };
 const Family families[] = {
-    {"Andy's House - Life - Crib", 1966212177, {{"lifesanity", 1}}},
-    {"Andy's House - Green Laser", 1966212180, {{"green_laser_sanity", 1}}},
-    {"Andy's House - Battery - Andy's Room", 1966212181, {{"batterysanity", 1}}},
-    {"Andy's House - Hint Block - Andy's Room Bookshelf", 1966213099, {{"hint_block_sanity", 1}}},
+    {"Andy's House - Life - Crib", {{"lifesanity", 1}}},
+    {"Andy's House - Green Laser", {{"green_laser_sanity", 1}}},
+    {"Andy's House - Battery - Andy's Room", {{"batterysanity", 1}}},
+    {"Andy's House - Hint Block - Andy's Room Bookshelf", {{"hint_block_sanity", 1}}},
     // Individual coins also need the solo room's bundle size of 1.
-    {"Andy's House - Coin - Andy's Room - On Chair", 1966217073, {{"coinsanity", 1}, {"coin_wallet", 0}}},
+    {"Andy's House - Coin - Andy's Room - On Chair", {{"coinsanity", 1}, {"coin_wallet", 0}}},
 };
 
+// Coin Bundle checks per level in the mixed room: five coins each, with a final partial bundle. The catalog holds one more.
+constexpr int bundle_checks[] = {19, 20, 15, 21, 15, 18, 13, 15, 15, 18};
+
+Id location(const World& w, int file, const char* check) {
+    return w.locations.at(std::string(ap::level_name(file)) + " - " + check);
+}
+
+// The locations of the solo and mixed-slot fixtures, numbered in order. Mission stars keep their slot_data IDs.
 World room(const Json& fixtures, bool mixed) {
     World w;
     w.options = fixtures.at("solo");
     if (mixed) w.options.update(fixtures.at("mixed_changes"));
     w.seed = w.options.at("seed_name");
-    auto add = [&](const std::string& name, Id id, bool active) {
+    auto add = [&](const std::string& name, bool active, Id id = 0) {
+        if (!id) id = w.locations.size() + 1;
         w.locations.emplace(name, id);
         if (active) w.active_ids.insert(id);
     };
-    for (const auto& toys : ap::collectibles::toy_levels) {
-        const int index = toys.file - 1 - toys.file / 3;
-        const auto& level = levels[index];
-        const Id bundle = 1966214073 + index * 110, shop = 1966219072 + index * 10;
-        std::string prefix = std::string(level.name) + " - ";
-        add(prefix + "Hamm's 50 Coins Token", level.hamm, !mixed);
-        Id id = level.hamm + 1;
-        for (auto token : {"Missing Toys Token", "Race Token", "Hidden Token", "Boss Token"}) add(prefix + token, id++, true);
-        for (const auto& toy : toys.toys) add(prefix + toys.item + " - " + toy.place, id++, true);
-        if (level.part) {
-            add(prefix + "Missing " + level.part, id++, true);
-            add(prefix + "Give Potato Head His " + level.part, id, true);
+    for (const auto& toys : toy_levels) {
+        std::string prefix = std::string(ap::level_name(toys.file)) + " - ";
+        add(prefix + "Hamm's 50 Coins Token", !mixed);
+        for (auto token : {"Missing Toys Token", "Race Token", "Hidden Token", "Boss Token"}) add(prefix + token, true);
+        for (const auto& toy : toys.toys) add(prefix + toys.item + " - " + toy.place, true);
+        for (const auto& part : ap::collectibles::parts) {
+            if (part.file != toys.file) continue;
+            add(prefix + "Missing " + part.name, true);
+            add(prefix + "Give Potato Head His " + part.name, true);
         }
-        add(prefix + "Talk to Rex", level.rex, mixed);
-        for (int n = 0; n < level.bundle_checks; ++n) add(prefix + "Coin Bundle " + std::to_string(n + 1), bundle + n, mixed);
-        for (int n = 0; n < 6; ++n) add(prefix + "Hamm's Shop - Slot " + std::to_string(n + 1), shop + n, mixed && n < 3);
+        add(prefix + "Talk to Rex", mixed);
+        const int bundles = bundle_checks[toys.file - 1 - toys.file / 3];
+        for (int n = 1; n <= bundles + 1; ++n) add(prefix + "Coin Bundle " + std::to_string(n), mixed && n <= bundles);
+        for (int n = 1; n <= 6; ++n) add(prefix + "Hamm's Shop - Slot " + std::to_string(n), mixed && n <= 3);
     }
-    const ap::Names bosses = {{"Bombs Away!", 1966212305}, {"Slime Time", 1966212526},
-                              {"Toy Barn Encounter", 1966212727}, {"The Evil Emperor Zurg", 1966212902}};
-    for (const auto& [boss, id] : bosses) {
-        add(boss + " - Defeat Reward 1", id, true);
-        add(boss + " - Defeat Reward 2", id + 1, true);
+    for (int boss = 3; boss <= 12; boss += 3) {
+        add(std::string(ap::level_name(boss)) + " - Defeat Reward 1", true);
+        add(std::string(ap::level_name(boss)) + " - Defeat Reward 2", true);
     }
-    for (const auto& mission : fixtures.at("mixed_changes").at("missions")) add(mission[3], mission[5], mixed);
-    for (const auto& family : families) add(family.location, family.id, false);
+    for (const auto& mission : fixtures.at("mixed_changes").at("missions")) add(mission[3], mixed, mission[5]);
+    for (const auto& family : families) add(family.location, false);
     if (w.active_ids.size() != (mixed ? 320 : 118)) throw std::runtime_error("incomplete generated room fixture");
     return w;
 }
@@ -147,8 +133,8 @@ void option_cases(World solo, const World& mixed) {
     }
     auto no_shop = solo;
     no_shop.options.update(Json{{"hamm_checks", 0}, {"hamm_missions", 1}, {"combine_mission_pools", 1}});
-    for (const auto& level : levels) no_shop.active_ids.erase(level.hamm);
-    test(no_shop); // Hamm contributes no missions when his checks are off, even with missions enabled.
+    for (const auto& level : toy_levels) no_shop.active_ids.erase(location(no_shop, level.file, "Hamm's 50 Coins Token"));
+    test(no_shop); // With Hamm's checks off, none of his tokens is active.
     auto music = solo;
     music.options["music_randomizer_mode"] = 1;
     music.options["music_normal_map"] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 17, 19, 0, 20, 21};
@@ -163,13 +149,13 @@ void option_cases(World solo, const World& mixed) {
         {"missing_toy_bundle_size", 5}, {"coinsanity_checks_bundle_size", 25}, {"coinsanity_received_bundle_size", 50},
         {"hamm_shop_price_pressure", 100}, {"hamm_shop_items", 6}, {"filler_replaced_with_traps", 100},
         {"music_randomizer_mode", 3}, {"oops_all_bangers_song", 21}, {"skips", 3}, {"movesanity", 3}});
-    test(solo); // Token-free Open goal; none of these token gates is active.
+    test(solo); // The upper end of the gate, bundle, shop, music, skips and movesanity ranges.
     solo.options["coinsanity_checks_bundle_size"] = 0;
     solo.options["coinsanity_checks_all_coins"] = 1;
-    test(solo); // The all-coins sentinel also applies with Coinsanity off.
+    test(solo); // Bundle size 0 adds no Coin Bundle check while Coinsanity is off.
     solo.options["coinsanity"] = 1;
     solo.options["coin_wallet"] = 0;
-    for (const auto& level : levels) solo.active_ids.insert(solo.locations.at(std::string(level.name) + " - Coin Bundle 1"));
+    for (const auto& level : toy_levels) solo.active_ids.insert(location(solo, level.file, "Coin Bundle 1"));
     test(solo);
 }
 
@@ -192,10 +178,10 @@ void mission_cases(const World& mixed) {
     test(w);
     w.options["race_missions_required"] = 10;
     w.options["mission_required"]["race"] = 3;
-    test(w); // The resolved requirement is clamped; the raw option is still 10.
+    test(w);
     w.options.update(Json{{"combine_mission_pools", 1}, {"race_mission_pool", 1}, {"combined_mission_pool", 3},
         {"combined_missions_required", 55}, {"mission_required", {{"combined", 3}}}});
-    test(w); // The combined draw ignores the category's individual pool size.
+    test(w); // mission_required can hold one combined count.
 
     w.options["hamm_missions"] = 1;
     w.options["combined_mission_pool"] = 4;
@@ -204,13 +190,13 @@ void mission_cases(const World& mixed) {
     w.options["hamm_shop_prices"][house] = {65, 65, 1};
     std::string slot = "Andy's House - Hamm's Shop - Slot 2";
     w.options["missions"].push_back({"hamm", house, slot, slot, 1, w.locations.at(slot)});
-    test(w); // The last dearest shop slot is both the underlying check and its star.
+    test(w); // A shop slot is both the underlying check and its star.
     w.options["coin_total_per_level"] = 2;
     w.options["coin_totals"][house] = 1;
     w.options["hamm_shop_prices"][house] = {1, 1, 1};
     slot = "Andy's House - Hamm's Shop - Slot 3";
     w.options["missions"][3] = {"hamm", house, slot, slot, 1, w.locations.at(slot)};
-    test(w); // A random one-coin wallet can satisfy every stock threshold simultaneously.
+    test(w); // A coin total of 1, with prices of 1.
 }
 
 void id_cases(const World& solo, const World& mixed) {
@@ -228,16 +214,17 @@ void id_cases(const World& solo, const World& mixed) {
     test(w, "active location IDs");
     for (const auto& family : families) {
         w = solo;
-        w.active_ids.insert(family.id);
+        const Id id = w.locations.at(family.location);
+        w.active_ids.insert(id);
         test(w, family.location);
         w.options.update(family.on);
         test(w); // The location is active exactly when its options are on.
-        w.active_ids.erase(family.id);
+        w.active_ids.erase(id);
         test(w, family.location);
     }
     w = solo;
     w.options["rexsanity"] = 1;
-    for (const auto& level : levels) w.active_ids.insert(level.rex);
+    for (const auto& level : toy_levels) w.active_ids.insert(location(w, level.file, "Talk to Rex"));
     test(w); // Normal Rexsanity has every Talk to Rex check and no hiding spots.
 }
 } // namespace

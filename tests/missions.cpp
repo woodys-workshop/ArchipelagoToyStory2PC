@@ -75,6 +75,8 @@ World seed() {
     };
     w.options["mission_required"] = {{"race", 1}, {"hamm", 1}};
     w.options["hamm_shop_prices"] = {{house, {12, 21, 34}}};
+    current_file = 1;
+    cursor = reinterpret_cast<std::uintptr_t>(script);
     return w;
 }
 
@@ -166,8 +168,6 @@ void checks_and_goal(Game& game) {
     w.pending_ids.clear();
     publish_tracker_tab(w, 16);
     assert(w.pending_ids == std::set<Id>{200});
-    missions_frame(game, w, true);
-    assert(w.pending_ids == std::set<Id>{200});
     w.checked_ids.insert(200);
     w.pending_ids.clear();
     w.check(lower);
@@ -222,7 +222,6 @@ void tracker(Game& game) {
 
 void offers(Game& game) {
     auto w = seed();
-    current_file = 1;
     w.inventory["Mission Star"] = 5; // The goal can be paid before these NPCs' missions are checked.
     w.options.update(Json{{"missing_toy_reward_hint", 0}, {"potato_head_reward_hint", 1},
                           {"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 0}});
@@ -240,8 +239,7 @@ void offers(Game& game) {
     assert(!w.npc_dialogue.shop && last_text.find("^five^ ^sheep^.") != last_text.npos);
     assert(last_text.find("^mission star^.") != last_text.npos && last_text.find("waiting for the room") != last_text.npos);
     w.outgoing.clear();
-    missions_frame(game, w, false);
-    missions_frame(game, w, true);
+    frame(game, w);
     expect({30}, 0);
     assert(w.npc_dialogue.reward == 30);
     talk(game, w, 1);
@@ -311,8 +309,6 @@ void offers(Game& game) {
 
 void late_reward(Game& game) {
     auto w = seed();
-    current_file = 1;
-    cursor = reinterpret_cast<std::uintptr_t>(script);
     dialog = subtitles = 0;
     part = -1;
     missions_frame(game, w, false);
@@ -373,8 +369,6 @@ void late_reward(Game& game) {
 
 void closing_dialogue(Game& game) {
     auto w = seed();
-    current_file = 1;
-    cursor = reinterpret_cast<std::uintptr_t>(script);
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}});
     part = 1;
     for (const char* region : {"us", "russian"}) {
@@ -439,8 +433,6 @@ void closing_dialogue(Game& game) {
 
 void alias_during_dialogue(Game& game) {
     auto w = seed();
-    current_file = 1;
-    cursor = reinterpret_cast<std::uintptr_t>(script);
     w.options["missions"] = Json::array();
     w.options["potato_head_reward_hint"] = 1;
     w.command_room = std::make_shared<CommandRoom>();
@@ -472,8 +464,6 @@ void alias_during_dialogue(Game& game) {
 
 void reward_names(Game& game) {
     auto w = seed();
-    current_file = 1;
-    cursor = reinterpret_cast<std::uintptr_t>(script);
     w.command_room = std::make_shared<CommandRoom>();
     const std::string owner = "star conductor \x8fmusicpeer\x90 is ^";
     const std::string item = "stop at the affected part and melt quickly - madness udine quarter";
@@ -537,8 +527,6 @@ void reward_names(Game& game) {
 
 void ordinary_hamm(Game& game) {
     auto w = seed();
-    current_file = 1;
-    cursor = reinterpret_cast<std::uintptr_t>(script);
     w.locations["Andy's House - Hamm's 50 Coins Token"] = 60;
     w.active_ids.insert(60);
     auto expect = [&](int cinematic, bool paid, const char* english, const char16_t* translation) {

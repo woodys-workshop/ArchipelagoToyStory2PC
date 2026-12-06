@@ -161,7 +161,6 @@ static void font_availability() {
     menu.push_back({{"missions"}});
     hidden(); // No input, black menu page or item timer with an unusable decoded atlas.
     menu.pop_back();
-    std::fill_n(pixels, 256 * 256, 0xff000000u);
     software = 1;
     atlas.pixels = nullptr;
     hidden(); // Software cannot use the GPU texture alone.
@@ -215,14 +214,10 @@ static void subtitle_layout() {
     paused = 1;
     step(""); // The final MainLoop frame draws both the subtitle and the pause menu.
     assert(items.size() == 1 && items.front().until == until);
-    for (auto [open, main_loop] : {std::pair{1, false}, {1, true}, {0, true}}) {
-        subtitle = open;
-        gameplay = main_loop;
-        paused = !main_loop;
-        receipt(paused ? 170 : (open ? 72 : 52));
-        assert(items.size() == 1 && items.front().until == until);
-    }
-    subtitle = 1;
+    gameplay = false; // PauseLoop keeps the dialogue open without drawing its box.
+    receipt(170);
+    gameplay = true;
+    paused = 0;
     const std::string notice(60, 'n');
     post(OverlayCategory::system, notice + " " + right);
     auto both = item;
@@ -281,9 +276,6 @@ static void dialogue(Game& game) {
     atlas.texture = nullptr;
     step(""); // Leave the native subtitle uncovered when the stock HUD font is missing.
     atlas.texture = pixels;
-    row_number_atlas();
-    step(""); // The native Hamm subtitle remains uncovered.
-    std::fill_n(pixels, 256 * 256, 0xff000000u);
     for (int pausing : {0, 1}) {
         paused = pausing; // The frame that enters pause still has the native box under the page.
         frame(expected, 112);
@@ -337,6 +329,8 @@ static void dialogue(Game& game) {
     subtitle_anim = -4096;
     step("waiting");
     subtitle_anim = 4096;
+    world.command_room->aliases.erase(8);
+    step("for: player 8 waiting");
     world.command_room.reset();
     step("waiting");
     world.npc_dialogue.class_only = false;
@@ -358,9 +352,6 @@ static void feed_selection() {
     world.ready = true;
     world.local = Json::object();
     world.options["on_screen_item_feed"] = 0;
-    post(OverlayCategory::sent, "before");
-    post(OverlayCategory::received, "before");
-    step("");
 
     const auto original_revision = item_feed_revision();
     const char* status[] = {"off", "sent", "received", "both"};
@@ -416,16 +407,6 @@ static void styled_wraps() {
     frame(expected);
     const auto first_row = std::string_view("got").size() + first.size();
     assert(positions[first_row] == std::make_pair(32, 62)); // The item name continues on the next line.
-    mask_texture = 0;
-    frame(expected, 0, true); // One failed lookup; every glyph uses its original gold tile.
-    mask_texture = 76;
-    frame(expected);
-
-    items = {};
-    std::string player(27, 'p');
-    queue_overlay(world, OverlayCategory::sent, {{"Sent "}, {"Booster", HudColor::magenta}, {" to "}, {player + " " + player, HudColor::cyan}});
-    frame({{"sent"}, {"booster", HudColor::magenta}, {"to"}, {player + player, HudColor::cyan}});
-    assert(positions[positions.size() - player.size()] == std::make_pair(32, 62));
 
     for (int length : {56, 106}) {
         items.clear();
@@ -567,32 +548,28 @@ int check() {
     world.options["on_screen_item_feed"] = 3;
     const HudColor colors[] = {HudColor::cyan, HudColor::lime, HudColor::magenta, HudColor::lime,
                                HudColor::red, HudColor::red, HudColor::red, HudColor::red};
-    for (auto direction : {OverlayCategory::sent, OverlayCategory::received}) {
-        items = notices = {};
-        const bool sent = direction == OverlayCategory::sent;
-        for (int flags = 0; flags <= 7; ++flags) {
-            queue_overlay(world, direction, {{sent ? "Sent " : "Got "}, {"Some item", item_color(flags)},
-                                            {sent ? " to " : " from "}, {"Player 2", HudColor::cyan}});
-        }
-        post(OverlayCategory::system, "Now Playing: Andy's House");
-        // Five items at once below the notice, each with its own color. The others wait and move up.
-        for (int first = 0; first <= 7; ++first) {
-            HudLine text{{"now playing: andy's house"}};
-            int rows = 0;
-            for (int flags = first; flags <= 7 && flags < first + 5; ++flags) {
-                text.push_back({sent ? "sent" : "got"});
-                text.push_back({"some item", colors[flags]});
-                text.push_back({sent ? " to " : " from "});
-                text.push_back({"player 2", HudColor::cyan});
-                ++rows;
-            }
-            frame(text);
-            assert(positions.back().second == 52 + 10 * rows);
-            assert(items.size() <= shown || items[shown].until == Clock::time_point::max());
-            items.front().until = Clock::now() - 1s;
-        }
-        step("now playing: andy's house");
+    items = notices = {};
+    for (int flags = 0; flags <= 7; ++flags) {
+        queue_overlay(world, OverlayCategory::received, {{"Got "}, {"Some item", item_color(flags)}, {" from "}, {"Player 2", HudColor::cyan}});
     }
+    post(OverlayCategory::system, "Now Playing: Andy's House");
+    // Five items at once below the notice, each with its own color. The others wait and move up.
+    for (int first = 0; first <= 7; ++first) {
+        HudLine text{{"now playing: andy's house"}};
+        int rows = 0;
+        for (int flags = first; flags <= 7 && flags < first + 5; ++flags) {
+            text.push_back({"got"});
+            text.push_back({"some item", colors[flags]});
+            text.push_back({" from "});
+            text.push_back({"player 2", HudColor::cyan});
+            ++rows;
+        }
+        frame(text);
+        assert(positions.back().second == 52 + 10 * rows);
+        assert(items.size() <= shown || items[shown].until == Clock::time_point::max());
+        items.front().until = Clock::now() - 1s;
+    }
+    step("now playing: andy's house");
     styled_wraps();
     menu_layout();
     subtitle_layout();

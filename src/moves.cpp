@@ -219,8 +219,8 @@ bool movie_calls(const Game& game, std::string& reason) {
     if (clear[0] != 0xe8 || std::memcmp(clear + 5, "\x0f\xbf\x05", 3) || std::memcmp(clear + 12, "\x33\xd2\x8a\x90", 4) ||
         index != game.address("Toy2::g_levelIndex") || flags != game.address("SaveManager::g_save0Data") + movie_flags + 1)
         return refuse(reason, "Unrecognized boss movie decision");
-    auto clear_target = static_cast<std::uint32_t>(run + 0x538 + delta);
-    native_clear_screen = reinterpret_cast<decltype(native_clear_screen)>(static_cast<std::uintptr_t>(clear_target));
+    const std::uintptr_t clear_target = static_cast<std::uint32_t>(run + 0x538 + delta);
+    native_clear_screen = reinterpret_cast<decltype(native_clear_screen)>(clear_target);
     auto fmv = game.address("Nu3D::FMV::PlayMovie");
     native_movie_key = reinterpret_cast<decltype(native_movie_key)>(game.address("InputManager::FindKeyReleased"));
     native_movie_buttons = reinterpret_cast<decltype(native_movie_buttons)>(game.address("InputManager::GetCurButtonsPressed"));

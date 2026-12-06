@@ -151,8 +151,7 @@ void test_coin_commands() {
     state.ready = true;
     const std::string level = "Alleys and Gullies";
     const std::string zipline = "Coin - Floor 3 Windowsills - 2nd Zipline #";
-    state.options = {{"game_mode", 1}, {"missions", Json::array()}, {"skips", 3}, {"coinsanity", 1}, {"hamm_checks", 2},
-                     {"coin_totals", {{level, 99}}}, {"hamm_shop_prices", {{level, {99}}}},
+    state.options = {{"game_mode", 1}, {"missions", Json::array()}, {"skips", 3}, {"coinsanity", 1}, {"hamm_shop_prices", {{level, {99}}}},
                      {"coinsanity_checks_bundle_size", 1}, {"coinsanity_received_bundle_size", 50}};
     std::vector<std::string> links;
     auto explain = [&](const std::string& what) { return client_command(state, "/explain AG " + what, links); };
@@ -182,18 +181,15 @@ void test_coin_commands() {
     state.locations[level + " - Hamm's Shop - Slot 1"] = 5;
     state.active_ids = {4, 5};
     state.options["coinsanity_checks_bundle_size"] = 0;
-    state.options["coinsanity_checks_all_coins"] = 1;
     state.inventory["Coin Bundle - " + level] = 3;
     for (int i = 1; i <= 100; ++i) state.local["coins"]["3:" + std::to_string(i)] = 1;
     state.local["coins"]["0:1"] = 1;
     assert(has(explain("Coin Bundle 1"), "100/103 needed."));
     assert(has(explain("Hamm's Shop - Slot 1"), "99 coins in this level. Coin Bundle items received for this level: 3/2 needed."));
-    state.options["hamm_checks"] = 1;
     state.locations[level + " - Hamm's 50 Coins Token"] = 6;
     state.active_ids = {4, 6};
     assert(has(explain("Hamm's 50 Coins Token"), "50 coins in this level. Coin Bundle items received for this level: 3/1 needed."));
     state.options["coinsanity"] = 0;
-    state.active_ids = {6};
     assert(has(explain("Hamm's 50 Coins Token"), "Physical sources collected: 100."));
 }
 
@@ -233,12 +229,10 @@ void test_videos() {
         changed.notify_all();
     }
     assert(!has(wait_for_download(1), "failed") && requests == 4);
-    test_coin_commands();
     assert(skip_videos::refresh().empty() && requests == 4); // Reconnect uses the same download.
+    test_coin_commands();
     assert(has(run("/skipvideos Andy's H"), "Hard (not in logic)") && !has(run("/skipvideos ah"), "/saved"));
     state.ready = state.online = true;
-    state.slot = 1;
-    state.team = 0;
     state.current_file = 6;
     state.options = {{"skips", 1}, {"rexsanity", 2}, {"rex_spots", {{"Andy's House", 2}, {"Al's Penthouse", 2}}},
                      {"npc_souls", 1}, {"missing_toy_souls", 0}, {"lock_souls", 1},
@@ -344,8 +338,6 @@ int main() {
     assert(state.outgoing.empty());
 
     state.ready = state.online = true;
-    state.slot = 1;
-    state.items = {{"Token", 42}};
     state.locations = {{"House - Race", 1}, {"House - Sheep", 2}, {"House - Hidden", 3}, {"House - Disabled", 4}};
     state.active_ids = {1, 2, 3};
     state.pending_ids = {1};
