@@ -52,12 +52,9 @@ Gate level_gate(const World& state, int file) {
         if (story % 3 == 2 && (area != 0 || !state.checked("Bombs Away! - Defeat Reward 1")))
             token_goal = state.option(linear_gates[area]);
     } else if (file != 15) {
-        const auto name = level_name(file);
+        const std::string name(level_name(file));
         const auto& starts = state.options.at("starting_levels");
-        for (const auto& start : starts) {
-            if (start.get_ref<const std::string&>() == name) return {};
-        }
-        return {!state.count(std::string(name) + " Unlock")};
+        gate.needs_unlock = std::find(starts.begin(), starts.end(), name) == starts.end() && !state.count(name + " Unlock");
     } else {
         const int goal = goal_conditions[state.option("goal_conditions")]; // validated slot data, 0-6
         if (goal & goal_tokens) token_goal = state.option("final_showdown_token_gate");

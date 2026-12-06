@@ -13,18 +13,17 @@ struct Mission {
     const std::string& category;
     const std::string& underlying;
     Id star;
-    bool shop;
 
     explicit Mission(const Json& tuple)
         : category(tuple.at(0).get_ref<const std::string&>()),
           underlying(tuple.at(2).get_ref<const std::string&>()),
-          star(tuple.at(5).get<Id>()), shop(tuple.at(4) == 1) {}
+          star(tuple.at(5).get<Id>()) {}
 };
 
 void reconcile_missions(World& state) {
     for (const auto& tuple : state.options.at("missions")) {
         const Mission mission(tuple);
-        if (!mission.shop && state.checked(mission.underlying)) state.check(mission.star);
+        if (state.checked(mission.underlying)) state.check(mission.star);
     }
 }
 
@@ -57,10 +56,10 @@ void shop_dialogue(NpcDialogue& page, const World& state, const std::string& lev
     const auto& prices = state.options.at("hamm_shop_prices").at(level);
     for (int slot = 1; slot <= state.option("hamm_shop_items"); ++slot) {
         const auto name = level + " - Hamm's Shop - Slot " + std::to_string(slot);
-        if (!state.active(name)) continue;
-        const Id id = state.locations.at(name);
+        const Id id = state.active(name);
+        if (!id) continue;
         page.scouts.push_back(id); // The shop hints its whole stock, including claimed slots.
-        if (!state.checked(name)) {
+        if (!state.checked(id)) {
             auto price = std::to_string(prices.at(slot - 1).get<int>());
             page.rows.emplace_back(id, "Slot " + std::to_string(slot) + ", " + price + " coins: ");
         }
@@ -121,10 +120,8 @@ void quest_dialogue(NpcDialogue& page, const World& state, const Speakers& scene
 
     page.class_only = !reveal_npc_item(state, name);
     if (talk == Talk::offer && !page.class_only) page.hint_mode = 2;
-    if (!complete && state.active(name)) {
-        page.reward = state.locations.at(name);
-        page.scouts.push_back(page.reward);
-    }
+    if (!complete) page.reward = state.active(name);
+    if (page.reward) page.scouts.push_back(page.reward);
     if (const Id star = mission_star_for_event(state, name); star && state.active_ids.count(star)) {
         if (!complete) page.prompt += localized(russian, " you also earn a ^mission star^.", u" ты также получишь ^звезду миссии^.");
         if (page.hint_mode && !state.checked_ids.count(star)) page.scouts.push_back(star);
@@ -286,7 +283,7 @@ Id mission_star_for_event(const World& state, std::string_view underlying) {
     if (missions == state.options.end()) return 0;
     for (const auto& tuple : *missions) {
         const Mission mission(tuple);
-        if (!mission.shop && mission.underlying == underlying) return mission.star;
+        if (mission.underlying == underlying) return mission.star;
     }
     return 0;
 }

@@ -183,15 +183,11 @@ int level_intro(int file, int demo) {
     return native_intro(file, demo);
 }
 
-// Quick Loads skips the regular-level recap (screen 4).
+// Quick Loads skips the regular-level recap, the only screen Run requests at this call.
 int recap_screen(int screen) {
-    if (screen == 4 && pc->file() == 0 && save_binding_ready()) {
+    if (pc->file() == 0 && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
-        const int stage = pc->at<std::int16_t>("Toy2::g_levelIndex");
-        if (world.ready && stage >= 0 && stage < 15 && quick_loads_enabled(world)) {
-            const int file = pc->at<int[16]>("Toy2::g_levelFileConversion")[stage];
-            if (file > 0 && file <= 15 && file % 3 && !movie_trap_pending(world)) return 1;
-        }
+        if (world.ready && quick_loads_enabled(world) && !movie_trap_pending(world)) return 1;
     }
     const int result = native_dispatch(screen);
     pc->at<int>("Toy2::g_savePromptPending") = 0; // The recap requests the save prompt for a new token.

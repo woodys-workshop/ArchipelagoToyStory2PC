@@ -267,10 +267,8 @@ void rex_dialogue(int actor, int record, const char* text, int angle, int camera
         eligible = world.ready && world.active(name);
         if (eligible) {
             line = world.checked(name) ? next_rex_line : 0;
-            if (current_game->region == "russian") {
-                translated = russian_subtitle(russian_rex_lines[line]);
-                text = translated.c_str();
-            } else text = rex_lines[line];
+            translated = localized(current_game->region == "russian", rex_lines[line], russian_rex_lines[line]);
+            text = translated.c_str();
         }
     }
     if (eligible && tick.relocated) {

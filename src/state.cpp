@@ -380,14 +380,14 @@ int World::count(std::string_view name) const {
     return it == inventory.end() ? 0 : it->second;
 }
 
-bool World::active(std::string_view name) const {
+Id World::active(std::string_view name) const {
     const auto it = locations.find(name);
-    return it != locations.end() && active_ids.count(it->second);
+    return it != locations.end() && active_ids.count(it->second) ? it->second : 0;
 }
 
 bool World::checked(std::string_view name) const {
     const auto it = locations.find(name);
-    return it != locations.end() && (checked_ids.count(it->second) || pending_ids.count(it->second));
+    return it != locations.end() && checked(it->second);
 }
 
 void World::check(std::string_view name) {

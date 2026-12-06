@@ -53,7 +53,7 @@ void on_cull(void*) {
         write(i, 0x40, static_cast<std::uint16_t>((flags & ~0x2000u) | 1));
     }
 }
-std::string_view spoken;
+std::string spoken;
 void on_dialogue(int slot, int rec, const char* text, int, int, int) {
     script[1] = rec;
     script[6] = script[12] = slot;

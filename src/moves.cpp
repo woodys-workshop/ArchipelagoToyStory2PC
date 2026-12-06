@@ -87,12 +87,9 @@ void gate(Gate index, bool active, bool teardown = false) {
 
 enum Effect { Freeze, Damage, Movie, Enemies, Narrow, Dizzy, Eject, NoTime, Whoa, Voices, Scare,
               Life, Heal, Invincible, Quip, EffectCount };
-using move_effects::names;
-using move_effects::journal;
+using namespace move_effects;
 static_assert(std::size(names) == EffectCount);
 
-using move_effects::saved_lives;
-using move_effects::saved_health;
 std::array<int, EffectCount> waiting{};
 std::array<std::atomic<int>, EffectCount> committed{};
 std::mutex commit_mutex;
@@ -131,7 +128,6 @@ Game* native_game = nullptr;
 constexpr unsigned movie_flags = 0x157; // Save0Data::moviesUnlocked
 int next_trap_movie = 0;
 bool forced_movie_playing = false;
-bool entering_from_map = false;
 int (__cdecl* native_movie_key)() = nullptr;
 int (__cdecl* native_movie_buttons)() = nullptr;
 
@@ -251,7 +247,7 @@ bool movie_calls(const Game& game, std::string& reason) {
 // Timers count 60 Hz ticks.
 struct Visit {
     int file = 0, transition = 0, capacity_items = -1, grounded = 0;
-    bool linked = false, super_spin = false, spin_used = false, charged_spin = false, ejecting = false;
+    bool linked = false, super_spin = false, spin_used = false, charged_spin = false, ejecting = false, entered = false;
     int spin_hold = 0, cooldown = 0, boot_delay = 0;
     bool hide_laser = false, hide_spin = false;
     bool cooldown_meter = false; // The last gated frame projects charge 1 at zero remaining ticks.
@@ -596,7 +592,6 @@ void moves_map_enter(World& state, int file) {
     }
     // The map has no actor or sound bank. These effects expire; movies and health items wait.
     expire_effects(state, {Eject, NoTime, Whoa, Voices, Quip, Scare});
-    entering_from_map = true;
     visit = {};
     // A new visit ends any Zurg continuation. The native film, not the card, claims the receipt.
     next_trap_movie = 0;
@@ -661,10 +656,10 @@ static void update_moves(Game& game, World& state, int file, bool after) {
     }
     visit.capacity_items = count;
     if (!controlled || buzz.health < 0) return;
-    if (entering_from_map) {
+    if (!visit.entered) {
         // Sounds received during the movie, loading screen or entry fade expire before Buzz can act.
         expire_effects(state, {NoTime, Whoa, Voices, Quip});
-        entering_from_map = false;
+        visit.entered = true;
     }
     if (state.option("death_link") && state.incoming_death) {
         state.incoming_death = false;

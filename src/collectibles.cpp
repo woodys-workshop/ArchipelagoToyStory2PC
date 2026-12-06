@@ -77,16 +77,6 @@ void (*native_kill)(Actor*, int) = nullptr;
 int (*native_classify)(int) = nullptr;
 void (*native_geometry)() = nullptr;
 
-Check location(const World& state, const std::string& name) {
-    auto it = state.locations.find(name);
-    if (it == state.locations.end() || !state.active_ids.count(it->second)) return {};
-    return {it->second};
-}
-
-void refresh(Check& check, const World& state) {
-    check.done = state.checked_ids.count(check.id) || state.pending_ids.count(check.id);
-}
-
 void report(Check& check, World& state) {
     if (check.touched) {
         state.check(check.id);
@@ -138,20 +128,20 @@ void bind_checks(const World& state) {
         visit.toys = &level;
         visit.toy_reward = prefix + "Missing Toys Token";
         for (unsigned i = 0; i < visit.toy_checks.size(); ++i)
-            visit.toy_checks[i] = location(state, prefix + level.item + " - " + level.toys[i].place);
+            visit.toy_checks[i] = {state.active(prefix + level.item + " - " + level.toys[i].place)};
     }
     for (const auto& part : parts) {
         if (part.file != visit.file) continue;
         visit.part = &part;
         visit.part_item = std::string("Missing ") + part.name;
         visit.part_return = prefix + "Give Potato Head His " + part.name;
-        visit.found = location(state, prefix + visit.part_item);
+        visit.found = {state.active(prefix + visit.part_item)};
         visit.part_record = find_record(part.link, -1);
     }
     for (const auto& pickup : pickups) {
         if (pickup.file != visit.file) continue;
         int kind = static_cast<int>(pickup.kind);
-        Check check = location(state, prefix + pickup_names[kind] + pickup.place);
+        Check check{state.active(prefix + pickup_names[kind] + pickup.place)};
         if (!check.id) continue;
         if (auto* record = find_record(pickup.link, categories[kind]))
             visit.pickups.push_back({&pickup, record, check});
@@ -206,7 +196,7 @@ void apply_new_gadgets(const World& state) {
 
 void restore_part(const World& state) {
     if (!visit.part) return;
-    refresh(visit.found, state);
+    visit.found.done = state.checked(visit.found.id);
     if (visit.found.done && visit.part_record && visit.part_record->link == visit.part->link) hide(*visit.part_record);
 
     const int node = native_part().node;
@@ -327,7 +317,7 @@ void restore_toys(const World& state) {
     auto& actors = game->at<Actor[64]>("Toy2::g_levelActors");
     for (unsigned i = 0; i < visit.toy_checks.size(); ++i) {
         auto& check = visit.toy_checks[i];
-        refresh(check, state);
+        check.done = state.checked(check.id);
         auto& actor = actors[level.toys[i].slot];
         if (check.done && actor.creature == level.toys[i].creature && actor.phase == 102) {
             // UpdateActors rebuilds its active list from these slots before any toy behaviour runs.
@@ -376,7 +366,7 @@ void collectibles_frame(Game& target, World& state, bool after) {
     restore_part(state);
     restore_toys(state);
     for (auto& pickup : visit.pickups) {
-        refresh(pickup.check, state);
+        pickup.check.done = state.checked(pickup.check.id);
         if (pickup.check.done && pickup.source->kind != Kind::Hint && pickup.record->link == pickup.source->link) hide(*pickup.record);
     }
     if (visit.part) {

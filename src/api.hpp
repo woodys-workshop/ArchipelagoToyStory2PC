@@ -88,8 +88,9 @@ struct World {
 
     int option(std::string_view name) const;
     int count(std::string_view item) const;
-    bool active(std::string_view location) const;
-    bool checked(std::string_view location) const; // Acknowledged or pending.
+    Id active(std::string_view location) const; // The ID of a location that is active for this slot, else 0.
+    bool checked(Id location) const { return checked_ids.count(location) || pending_ids.count(location); } // Acknowledged or pending.
+    bool checked(std::string_view location) const;
     void check(std::string_view location);
     void check(Id location);
     void goal();

@@ -279,7 +279,7 @@ void coins_frame(Game& game, World& state, bool after) {
     const auto coins = state.local.find("coins");
     for (int i = 1; i <= map.sources; ++i) {
         const Id check = level.descriptors + i;
-        if (tick.bundle_size == 1) tick.owned[i] = state.pending_ids.count(check) || state.checked_ids.count(check);
+        if (tick.bundle_size == 1) tick.owned[i] = state.checked(check);
         else tick.owned[i] = coins != state.local.end() && coins->contains(level.keys[i]);
     }
     for (std::size_t i = 0; i < map.ground_count; ++i) {
