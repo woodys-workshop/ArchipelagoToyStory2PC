@@ -108,7 +108,6 @@ constexpr RexScene scenes[] = {
 };
 
 struct Spot {
-    const char* area;
     Point offset, buzz, on_platform;
     int turn, mesh;
     double platform_yaw;
@@ -347,15 +346,6 @@ bool boss_souls_ready(const World& state, int file) {
         for (int id : {3, 4, 14, 20, 21}) if (!state.count(creatures[id].item)) return false; // Bouncer, Propeller, Car, Floating, Soldier
     }
     return true;
-}
-
-std::string rex_spot_area(std::string_view level, int spot) {
-    if (spot >= 1 && spot <= 5) {
-        for (std::size_t i = 0; i < std::size(scenes); ++i) {
-            if (level == level_name(scenes[i].file)) return rex_spots[i][spot - 1].area;
-        }
-    }
-    return {};
 }
 
 void souls_frame(Game& game, World& state, bool after) {

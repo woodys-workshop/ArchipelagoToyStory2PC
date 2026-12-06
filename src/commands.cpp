@@ -17,7 +17,6 @@ namespace ap {
 namespace {
 std::atomic<bool> coin_log{false};
 
-constexpr std::string_view goal_name = "Prospector Showdown - Defeat GOAL";
 constexpr const char* room_help =
     "Type a message for room chat, or !help for server commands.\n"
     "/received: show received items in order, with source locations and players.\n"
@@ -222,14 +221,14 @@ std::string rex_hint(World& state, std::string_view target) {
     if (!state.online) return "The room is offline. Try again after the client reconnects.";
     int spot = state.options.at("rex_spots").at(level).get<int>();
     state.local["rex_hints"][level] = spot;
-    return level + ": Rex is in " + rex_spot_area(level, spot) + " (hiding spot " + std::to_string(spot) + ").";
+    return level + ": Rex is in " + skip_videos::rex_spot_area(level, spot) + " (hiding spot " + std::to_string(spot) + ").";
 }
 
 std::string explain_goal(const World& state) {
     const bool linear = state.option("game_mode") == 1;
     const int goal = linear ? goal_tokens | goal_bosses : goal_conditions[state.option("goal_conditions")];
     std::ostringstream out;
-    out << goal_name << ": " << (state.finished ? "goal complete." : "goal not complete.");
+    out << "Prospector Showdown - Defeat GOAL: " << (state.finished ? "goal complete." : "goal not complete.");
     out << "\nLevel: " << (level_accessible(state, 15) ? "open." : "locked.");
     if (goal & goal_tokens) {
         out << "\nPizza Planet Tokens: " << state.count("Pizza Planet Token") << '/'
@@ -262,7 +261,7 @@ void explain_objective(std::ostringstream& out, const World& state, int file, st
         if (state.option("rexsanity") == 2) {
             const int spot = state.options.at("rex_spots").at(level).get<int>();
             if (rex_hinted(state, level, spot))
-                out << "\nTalk to Rex at " << rex_spot_area(level, spot) << " (spot " << spot << ").";
+                out << "\nTalk to Rex at " << skip_videos::rex_spot_area(level, spot) << " (spot " << spot << ").";
             else out << "\nFind and speak to Rex. To reveal the hiding area, use /hint_rex " << level << '.';
         } else out << "\nSpeak to Rex in his regular spot.";
         return;

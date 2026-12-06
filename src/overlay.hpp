@@ -10,7 +10,9 @@ struct Game;
 struct World;
 
 enum class OverlayCategory { sent, received, system };
-enum class HudColor { stock, white, red, lime, cyan, magenta, green, orange, grey };
+// Vertex tints; stock keeps the gold glyphs. At the default gamma the renderer doubles each channel of the last three.
+enum class HudColor : std::uint32_t { stock, white = 0xffffffff, red = 0xffff0000, lime = 0xff00ff00, cyan = 0xff00ffff,
+                                      magenta = 0xffff00ff, green = 0xff247024, orange = 0xff7c3800, grey = 0xff484848 };
 struct HudSpan { std::string text; HudColor color = HudColor::stock; };
 using HudLine = std::vector<HudSpan>;
 HudColor item_color(int flags);

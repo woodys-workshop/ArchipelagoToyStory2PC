@@ -182,8 +182,6 @@ void talk() { dialogue(rex_slot, record, nullptr, -1, 0, -1); }
 
 void rex_checks() {
     arrange_rex(1, 35, 39, 18);
-    assert(rex_spot_area(levels[1], 1) == "Crib");
-    assert(rex_spot_area(levels[3], 1).empty() && rex_spot_area(levels[1], 6).empty());
     begin(); end(); assert(world.pending_ids.empty());
     begin(); dialogue(1, record, nullptr, -1, 0, -1); assert(world.pending_ids.empty());
     talk(); assert(world.pending_ids.empty()); // An already-open dialogue rejects replacement.

@@ -1,4 +1,4 @@
-// Win32 F8 regression: link with src/skip_videos.cpp and add tests/fixtures to the include path.
+// Win32 F8 regression.
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -35,10 +35,6 @@ std::string client_command(World&, std::string_view text, std::vector<std::strin
     assert(text == " room draft 1 ");
     return {};
 }
-std::string rex_spot_area(std::string_view, int) { std::abort(); }
-std::string skip_videos::download_sheet(const char*) { std::abort(); }
-int World::option(std::string_view) const { std::abort(); }
-int World::count(std::string_view) const { std::abort(); }
 
 std::optional<Config> load_config(const std::filesystem::path&, IniStatus&) { std::abort(); }
 void configure_commands(const Config&) { std::abort(); }

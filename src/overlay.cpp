@@ -177,20 +177,6 @@ bool visible_message(Page& page) {
     return !page.entries.empty();
 }
 
-std::uint32_t tint(HudColor color) {
-    switch (color) {
-    case HudColor::red: return 0xffff0000;
-    case HudColor::lime: return 0xff00ff00;
-    case HudColor::cyan: return 0xff00ffff;
-    case HudColor::magenta: return 0xffff00ff;
-    // At the default gamma the renderer doubles each vertex color channel.
-    case HudColor::green: return 0xff247024;
-    case HudColor::orange: return 0xff7c3800;
-    case HudColor::grey: return 0xff484848;
-    default: return 0xffffffff;
-    }
-}
-
 void draw_line(const Row& line, float anchor, int x, int y, const OverlayFont& font, int& mask) {
     const float unit = (hud_width > 0 ? hud_width : 1.0f) / 512;
     for (const auto& glyph : line) {
@@ -204,7 +190,7 @@ void draw_line(const Row& line, float anchor, int x, int y, const OverlayFont& f
             float size = colored ? 64.0f : 256.0f;
             UV first{u / size, v / size}, last{(u + 8) / size, (v + 8) / size};
             queue_sprite(anchor + x * unit, y / 256.0f, 8 * unit, 8 / 256.0f, &first, &last,
-                         colored ? mask : font.texture, colored ? tint(glyph.color) : 0xffffffff, 0xc40);
+                         colored ? mask : font.texture, colored ? static_cast<std::uint32_t>(glyph.color) : 0xffffffff, 0xc40);
         }
         x += 8;
     }
@@ -282,7 +268,6 @@ void measure_overlay_hud() {
 }
 
 HudColor item_color(int flags) {
-    if (flags < 0) return HudColor::stock;
     if (flags & 4) return HudColor::red;
     if (flags & 1) return HudColor::lime;
     return flags == 0 ? HudColor::cyan : HudColor::magenta;

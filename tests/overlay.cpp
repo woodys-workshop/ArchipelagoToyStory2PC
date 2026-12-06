@@ -105,7 +105,6 @@ bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintp
     return true;
 }
 static void frame(const HudLine& expected, int black = 0, bool stock_only = false) {
-    constexpr std::uint32_t tints[] = {0, 0xffffffff, 0xffff0000, 0xff00ff00, 0xff00ffff, 0xffff00ff, 0xff247024, 0xff7c3800, 0xff484848};
     std::string text;
     std::vector<std::uint32_t> colors;
     bool colored = false;
@@ -113,7 +112,7 @@ static void frame(const HudLine& expected, int black = 0, bool stock_only = fals
         for (char c : span.text) {
             if (c == ' ') continue;
             text += c;
-            colors.push_back(stock_only ? 0 : tints[static_cast<int>(span.color)]);
+            colors.push_back(stock_only ? 0 : static_cast<std::uint32_t>(span.color));
             if (span.color != HudColor::stock) colored = true;
         }
     }
@@ -568,7 +567,6 @@ int check() {
     world.options["on_screen_item_feed"] = 3;
     const HudColor colors[] = {HudColor::cyan, HudColor::lime, HudColor::magenta, HudColor::lime,
                                HudColor::red, HudColor::red, HudColor::red, HudColor::red};
-    assert(item_color(-1) == HudColor::stock);
     for (auto direction : {OverlayCategory::sent, OverlayCategory::received}) {
         items = notices = {};
         const bool sent = direction == OverlayCategory::sent;

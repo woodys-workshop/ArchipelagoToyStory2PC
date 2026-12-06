@@ -1,6 +1,5 @@
 // Win32 room worker test: link with every src object except network.obj.
 #include "../src/api.hpp"
-#include "../src/hints.hpp"
 #include "../src/moves.hpp"
 #include "../src/overlay.hpp"
 #include "../src/state.hpp"
@@ -751,8 +750,7 @@ void handshake(const Config& config, Json options) {
     const Json set_reply{{"cmd", "SetReply"}, {"key", peer_key}, {"value", {star}}};
     for (const auto& packet : {retrieved, set_reply}) {
         first.packet(packet);
-        const auto house_race = mission_table(world).at(1).at(1);
-        assert(house_race.text == "open   " && house_race.color == HudColor::green);
+        assert(!world.checked_ids.count(star) && !world.pending_ids.count(star));
     }
     assert(world.count("1 Life") == 1 && claims() == 0);
     room_preferences(first);

@@ -24,7 +24,7 @@ DEFAULT_APWORLD = ROOT / "toystory2.apworld"
 def generate_headers(generated, version, apworld=None):
     path = apworld or DEFAULT_APWORLD
     with open_apworld(path) as (archive, world_version):
-        if world_version != version:
+        if version and world_version != version:
             mismatch = f"{path}: APWorld {world_version} does not match player {version}"
             if apworld is None:
                 raise ValueError(f"{mismatch}; use --apworld PATH for an alternate build")
@@ -76,7 +76,7 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
         "config": [objects["config"]],
         "state": [objects["state"]],
         "overlay_font": [objects["overlay_font"]],
-        "video_panel": [objects["skip_videos"]],
+        "video_panel": [],
         "network": [obj for obj in compiled if obj.stem != "network"],
         "startup": [obj for obj in compiled if obj.stem != "game"],
     }

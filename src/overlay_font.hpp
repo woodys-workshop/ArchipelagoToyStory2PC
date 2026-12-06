@@ -2,15 +2,9 @@
 
 #include "api.hpp"
 #include <cstddef>
-#include <utility>
 
 namespace ap {
 namespace hud_font {
-inline bool software_renderer(const Game& game) {
-    static const int& software = game.at<int>("Renderer::g_isSoftwareRendering");
-    return software != 0;
-}
-
 struct BitmapNode {
     void* surface;
     void* texture;
@@ -45,17 +39,6 @@ inline bool valid_pixel(std::uint32_t pixel) {
     // Texture 31's native decoder produces opaque RGB or zero for the green key.
     return pixel == 0 || (pixel >> 24) == 255;
 }
-
-inline bool row_number_crop(const std::uint32_t* block, int side) {
-    const int size = side / 4;
-    for (int y = 0; y < size; ++y, block += side) {
-        const auto row = static_cast<std::uint32_t>(side / 2 + y);
-        for (int x = 0; x < size; ++x) {
-            if (block[x] != row) return false;
-        }
-    }
-    return true;
-}
 }
 
 struct OverlayFont {
@@ -70,30 +53,23 @@ struct OverlayFont {
 
 // Game thread. Resolve against the current level; native texture slots are reused on unload.
 inline OverlayFont overlay_font(const Game& game) {
-    static OverlayFont rejected{};
-    const auto previous = std::exchange(rejected, {}); // Forget prior pixels when the native slot unloads.
     static const auto index = reinterpret_cast<int (*)(int)>(game.address("NGNLoader::GetTextureDataIndex"));
     const int texture = index(31);
     const auto* slot = hud_font::TextureSlot::get(game, texture);
     if (!slot || !slot->bitmap) return {};
     const auto& source = *slot->bitmap;
-    const bool software = hud_font::software_renderer(game);
+    const bool software = game.at<int>("Renderer::g_isSoftwareRendering") != 0;
     if (!source.drawable(software)) return {};
     const int side = source.width;
     if (!source.pixels || !hud_font::supported_mask_size(side, source.height, software))
         return {texture, nullptr, 0};
-    const OverlayFont font{texture, source.pixels, side};
     const auto origin = static_cast<std::uint32_t>(side / 2);
     const auto* crop = source.pixels + origin * side + origin;
-    if (hud_font::valid_pixel(*crop)) return font;
+    if (hud_font::valid_pixel(*crop)) return {texture, source.pixels, side};
 
     // Unsupported BMP depths fill each decoded row with its row number, including the glyphs.
     const int last = side / 4 - 1;
-    if (*crop == origin && crop[last * side + last] == origin + last &&
-        (font == previous || hud_font::row_number_crop(crop, side))) {
-        rejected = font;
-        return {};
-    }
+    if (*crop == origin && crop[last * side + last] == origin + last) return {};
     return {texture, nullptr, 0};
 }
 

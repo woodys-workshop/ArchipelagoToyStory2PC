@@ -122,24 +122,18 @@ int main() {
         const int before = uploads;
         for (int y = 0; y < side; ++y) std::fill_n(pixels.data() + y * side, side, y);
         unavailable();
-        auto* interior = pixels.data() + (side / 2 + size / 3) * side + side / 2;
-        DWORD protection, ignored;
-        assert(VirtualProtect(interior, sizeof(*interior), PAGE_NOACCESS, &protection));
-        Sleep(1050);
-        unavailable(); // A retry does not rescan the confirmed crop.
-        assert(VirtualProtect(interior, sizeof(*interior), protection, &ignored));
         stock.bitmap = colored.bitmap = nullptr;
         unavailable();
         stock.bitmap = &atlas;
-        *interior = 0xff010203;
-        fallback(); // A readable pixel inside the recycled crop rules out a row-number atlas.
+        const int first = side / 2, last = first + size - 1;
+        pixels[last * side + last] = 0xff010203;
+        fallback(); // A readable pixel in the far corner rules out a row-number atlas.
 
         std::fill(pixels.begin(), pixels.end(), 0xffff0000u);
-        const int first = side / 2, last = first + size - 1;
         pixels[first * side + first] = 0x7f102030;
-        fallback(); // A single unexpected alpha blocks only the mask.
-        pixels[first * side + first] = 0;
         pixels[last * side + last] = last;
+        fallback(); // A single unexpected alpha blocks only the mask, also with a row number in the far corner.
+        pixels[first * side + first] = 0;
         const auto mixed = ap::overlay_font(game);
         assert(mixed.texture == stock.index && mixed.mask_pixels && !ap::overlay_mask_texture(game, mixed));
         assert(uploads == before);

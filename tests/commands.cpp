@@ -54,10 +54,6 @@ int Game::file() const { std::abort(); }
 std::uintptr_t Game::address(std::string_view) const { std::abort(); }
 int missing_final_souls(const World&) { return 2; }
 bool boss_souls_ready(const World&, int) { return false; }
-std::string rex_spot_area(std::string_view level, int spot) {
-    assert(level == "Andy's House" && (spot == 1 || spot == 2));
-    return spot == 1 ? "Crib" : "Attic";
-}
 bool level_accessible(const World&, int file) { return file != 7 && file != 15; }
 
 void log(std::string_view message) {
@@ -329,6 +325,7 @@ void test_videos() {
                      "https:///path", "https://host\\x", "https://user@host", "https://host/a\"b", "https://host:99999", "https://host/a\tb"})
         assert(!skip_videos::valid_url(url));
     assert(skip_videos::valid_url("https://media.example:8443/v?id=a&start=4#clip"));
+    assert(skip_videos::rex_spot_area("Slime Time", 1).empty() && skip_videos::rex_spot_area("Andy's House", 6).empty());
 }
 
 int main() {

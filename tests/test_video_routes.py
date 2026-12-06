@@ -17,7 +17,7 @@ class VideoRoutesTest(unittest.TestCase):
         with open_apworld(os.environ["TS2_TEST_APWORLD"]) as (world, version):
             if version not in ("4.0.0", "4.0.1"):
                 self.skipTest("requires Toy Story 2 4.0.0 or 4.0.1")
-            rules = {key: tiers[0] for key, _, level, tiers, _ in converter.routes(world) if level == "Al's Toy Barn"}
+            rules = {key: tiers[0] for key, _, level, _, tiers, _ in converter.routes(world) if level == "Al's Toy Barn"}
         alternate = " or (Double Jump and Pole Vault and Rope Sliding)"
         if version == "4.0.0":
             alternate += " or (Ledge Grab and Pole Vault and Rope Sliding)"
@@ -53,19 +53,13 @@ SOULS: list = [Soul("Chick", TOY), Soul("Lock", LOCK), Soul("Rex", NPC)]''')
             text = converter.header(world)
 
         self.assertEqual(text.split("\n", 1)[1], r'''constexpr VideoRoute video_routes[] = {
-    {"Prize", "Shared \"🚀\"", "Barn", {"Jump", "", "Grab", ""}, {{"Soul of Chick", "missing_toy_souls"}}},
-    {"Prize alias", "Shared \"🚀\"", "Barn", {"", "", "", ""}, {}},
-    {"Unmapped", "Unmapped", "Barn", {"", "", "", ""}, {}},
-    {"Barn - Talk to Rex - Hiding Spot 1", "Talk to Rex - Barn - Hiding Spot 1", "Barn", {"Walk", "Push", "Jump", "Spin"}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
-    {"Barn - Talk to Rex - Hiding Spot 2", "Sheet override", "Barn", {"(always)", "", "", ""}, {}},
+    {"Prize", "Shared \"🚀\"", "Barn", "", {"Jump", "", "Grab", ""}, {{"Soul of Chick", "missing_toy_souls"}}},
+    {"Prize alias", "Shared \"🚀\"", "Barn", "", {"", "", "", ""}, {}},
+    {"Unmapped", "Unmapped", "Barn", "", {"", "", "", ""}, {}},
+    {"Barn - Talk to Rex - Hiding Spot 1", "Talk to Rex - Barn - Hiding Spot 1", "Barn", "Aisle", {"Walk", "Push", "Jump", "Spin"}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
+    {"Barn - Talk to Rex - Hiding Spot 2", "Sheet override", "Barn", "Aisle", {"(always)", "", "", ""}, {}},
 };
-
-constexpr const char* video_sheet_urls[] = {
-    "https://s/b",
-    "https://s/e",
-    "https://s/h",
-    "https://s/i",
-};
+constexpr const char* video_sheet_urls[] = {"https://s/b", "https://s/e", "https://s/h", "https://s/i"};
 ''')
 
 

@@ -37,7 +37,6 @@ void hint_rex(World& state, int row) {
 }
 
 bool has_missions(const World& state) { return !state.options.at("missions").empty(); }
-} // namespace
 
 std::vector<HudLine> mission_table(const World& state) {
     constexpr const char* level_labels[] = {
@@ -89,7 +88,6 @@ std::vector<HudLine> mission_table(const World& state) {
     return rows;
 }
 
-namespace {
 std::vector<HudLine> feed_rows(const World& state) {
     std::vector<HudLine> rows{{{"off"}}, {{"sent"}}, {{"received"}}, {{"both"}}};
     rows[feed_mode(state)].push_back({" - on", HudColor::green});

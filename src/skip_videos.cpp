@@ -1,11 +1,9 @@
 #include "skip_videos.hpp"
 #include "api.hpp"
-#include "souls.hpp"
 #include "text.hpp"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <ctime>
 #include <fstream>
 #include <initializer_list>
@@ -16,7 +14,7 @@ namespace ap::skip_videos {
 namespace {
 struct RequiredSoul { const char *item, *option; };
 struct VideoRoute {
-    const char *key, *sheet_name, *level;
+    const char *key, *sheet_name, *level, *area; // The area names a Rex hiding spot.
     const char* rules[4]; // Base, Easy, Hard, Insane
     std::initializer_list<RequiredSoul> souls;
 };
@@ -36,10 +34,6 @@ std::shared_ptr<const Sheet> sheet;
 std::filesystem::path cache;
 bool started = false, running = false;
 std::string last_error;
-
-bool alnum(char c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-}
 
 std::string clean_note(std::string_view cell) {
     if (cell.find("://") != cell.npos) return {};
@@ -226,26 +220,6 @@ bool matches_location(std::string_view key, std::string_view name) {
 }
 } // namespace
 
-bool valid_url(std::string_view url) {
-    if (url.size() > max_url_bytes || url.substr(0, 8) != "https://") return false;
-    // The player opens a browser URL, never a file path, credentials, or command-line text.
-    if (std::any_of(url.begin(), url.end(), [](unsigned char c) { return c <= 32 || c >= 127; }) ||
-        url.find_first_of("[]\\\"<>|^`{}") != url.npos) return false;
-    const auto address = url.substr(8);
-    auto authority = address.substr(0, address.find_first_of("/?#"));
-    const auto colon = authority.find(':');
-    if (colon != authority.npos) {
-        const auto port = authority.substr(colon + 1);
-        unsigned n = 0;
-        auto [end, ec] = std::from_chars(port.data(), port.data() + port.size(), n);
-        if (ec != std::errc{} || end != port.data() + port.size() || n == 0 || n > 65535) return false;
-        authority = authority.substr(0, colon);
-    }
-    return !authority.empty() && alnum(authority.front()) && alnum(authority.back()) &&
-           authority.find("..") == authority.npos && std::all_of(authority.begin(), authority.end(),
-               [](char c) { return alnum(c) || c == '.' || c == '-'; });
-}
-
 void load_cache(const std::filesystem::path& directory) {
     const auto path = directory / "skip_videos.json";
     std::shared_ptr<Sheet> saved;
@@ -284,6 +258,12 @@ std::string refresh(bool manual) {
         return status();
     }
     return "Downloading the skip-video sheet...";
+}
+
+std::string rex_spot_area(std::string_view level, int spot) {
+    const auto key = std::string(level) + " - Talk to Rex - Hiding Spot " + std::to_string(spot);
+    for (const auto& route : video_routes) if (key == route.key) return route.area;
+    return {};
 }
 
 std::string explain(const World& state, std::string_view location, bool show_media, std::vector<std::string>& links) {
@@ -362,9 +342,8 @@ std::string list(int file, int skips, size_t page, std::vector<std::string>& lin
         out << ". Click a video URL to open it.";
         for (size_t i = offsets[page - 1]; i < offsets[page]; ++i) {
             const auto [row, tier] = rows[i];
-            const std::string_view key = row->key;
-            out << '\n' << key;
-            if (key.find(" - Talk to Rex - Hiding Spot ") != key.npos) out << " (" << rex_spot_area(level, key.back() - '0') << ')';
+            out << '\n' << row->key;
+            if (*row->area) out << " (" << row->area << ')';
             out << " -- " << tiers[tier];
             if (tier && !*row->rules[tier]) out << " (not in logic)";
             out << ':';

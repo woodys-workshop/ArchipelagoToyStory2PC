@@ -13,6 +13,9 @@ from tempfile import TemporaryDirectory
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+from build import generate_headers
 
 
 def run_tests(work, cxx, apworld):
@@ -37,8 +40,7 @@ def run_tests(work, cxx, apworld):
     if apworld:
         print("APWorld contract: options, item and location IDs, and room fixtures", flush=True)
         run(sys.executable, TESTS / "contract.py", apworld)
-        run(sys.executable, ROOT / "tools/convert-routes.py", apworld, work / "skip_video_routes.inc")
-        run(sys.executable, ROOT / "tools/convert-rex.py", apworld, work / "rex_placements.inc")
+        generate_headers(work, None, apworld)
 
     print("C++: WebSocket frames and per-message compression", flush=True)
     cpp("websocket_frames")

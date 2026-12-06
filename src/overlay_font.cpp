@@ -80,7 +80,7 @@ int overlay_mask_texture(const Game& game, const OverlayFont& font) {
     static OverlayFont source{};
     static ULONGLONG retry_after = 0;
     const bool same_source = font == source;
-    const bool software = hud_font::software_renderer(game);
+    const bool software = game.at<int>("Renderer::g_isSoftwareRendering") != 0;
     // The slot pool is permanent; level cleanup clears its bitmap and can reuse the same slot for other art.
     const bool ours = mask && mask->bitmap && std::memcmp(mask->bitmap->name, mask_name, sizeof(mask_name)) == 0;
     if (ours && same_source && mask->bitmap->drawable(software)) return mask->index;

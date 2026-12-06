@@ -36,7 +36,7 @@ def routes(archive):
     for entry in table(archive, "logic_data", "ALL_LOCATIONS").elts:
         loc = arguments(entry, "Loc")
         key, level = loc[:2]
-        yield key, names.get(key, key), level, loc[8:12], required_souls(*loc[13:])
+        yield key, names.get(key, key), level, "", loc[8:12], required_souls(*loc[13:])
 
     spots = table(archive, "rex_spots", "REX_SPOTS")
     for level_node, entries in zip(spots.keys, spots.values, strict=True):
@@ -45,7 +45,7 @@ def routes(archive):
             row = arguments(entry, "RexSpot")
             spot = f"Hiding Spot {row[0]}"
             key = f"{level} - Talk to Rex - {spot}"
-            yield key, names.get(key, f"Talk to Rex - {level} - {spot}"), level, row[2:6], required_souls(*row[6:])
+            yield key, names.get(key, f"Talk to Rex - {level} - {spot}"), level, row[1], row[2:6], required_souls(*row[6:])
 
 
 def initializer(value):
@@ -59,17 +59,8 @@ def header(archive):
              "constexpr VideoRoute video_routes[] = {"]
     for row in routes(archive):
         lines.append(f"    {initializer(row)},")
-    lines.extend(["};", "", "constexpr const char* video_sheet_urls[] = {"])
     urls = ast.literal_eval(table(archive, "skip_videos", "SHEET_CSV"))
-    for tier in ("Base", "Easy", "Hard", "Insane"):
-        url = urls[tier]
-        if not url.startswith("https://"):
-            raise ValueError(f"Expected an HTTPS sheet URL for {tier}")
-        lines.append(f"    {json.dumps(url, ensure_ascii=False)},")
-    return "\n".join([*lines, "};", ""])
-
-
-if __name__ == "__main__":
-    from apworld import write_header
-
-    write_header(header, __doc__, "build/generated/skip_video_routes.inc")
+    tabs = [urls[tier] for tier in ("Base", "Easy", "Hard", "Insane")]
+    if not all(url.startswith("https://") for url in tabs):
+        raise ValueError("Expected HTTPS sheet URLs")
+    return "\n".join([*lines, "};", f"constexpr const char* video_sheet_urls[] = {initializer(tabs)};", ""])
