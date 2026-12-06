@@ -188,13 +188,15 @@ void checks_and_goal(Game& game) {
 void received_stars() {
     auto w = seed();
     w.options["mission_required"] = {{"race", 1}, {"hamm", 1}, {"missing_toys", 1}, {"potato_head", 1}};
-    w.checked_ids = {100, 200}; // Two races, with three other categories still open.
+    w.checked_ids = {100}; // One race, with three other categories still open.
     w.items["Mission Star"] = 90;
     std::vector<Receipt> history = {{90, 100, w.slot, 1}, {90, 200, w.slot, 1}};
     assert(receive_items(w, 0, history));
+    assert(MissionProgress(w).missing_stars == 3); // The room sends the second race's star before it acknowledges the check.
+    w.checked_ids.insert(200);
     assert(MissionProgress(w).missing_stars == 3);
     history.push_back({90, -1, 0, 1}); // Console send.
-    history.push_back({90, 120, 2, 1}); // Another slot's location.
+    history.push_back({90, 300, 2, 1}); // Another slot's location, with the ID of the toys star.
     assert(receive_items(w, 0, history));
     const MissionProgress progress(w);
     assert(progress.completed == 2 && progress.extra_stars == 2 && progress.missing_stars == 1);

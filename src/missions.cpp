@@ -289,7 +289,9 @@ MissionProgress::MissionProgress(const World& state) {
 
     for (const auto& tuple : state.options.at("missions")) {
         const Mission mission(tuple);
-        if (state.checked_ids.count(mission.star)) {
+        // The room sends a star's item before it acknowledges the star's check. Either one completes the mission.
+        const auto from_star = [&](const Receipt& item) { return item.player == state.slot && item.location == mission.star; };
+        if (state.checked_ids.count(mission.star) || std::any_of(state.receipts.begin(), state.receipts.end(), from_star)) {
             ++completed;
             ++completed_by_category[mission.category];
         }
