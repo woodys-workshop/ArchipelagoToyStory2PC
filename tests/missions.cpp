@@ -166,7 +166,7 @@ void checks_and_goal(Game& game) {
 
     w.checked_ids = {10, 20, 100}; // A different client checked the Yard race.
     w.pending_ids.clear();
-    publish_tracker_tab(w, 16);
+    record_scene(w, 16);
     assert(w.pending_ids == std::set<Id>{200});
     w.checked_ids.insert(200);
     w.pending_ids.clear();

@@ -159,7 +159,7 @@ int level_intro(int file, int demo) {
     if (!demo && file >= 1 && file <= 15 && file == pc->file() && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
         if (world.ready) {
-            publish_tracker_tab(world, file); // The entry prompt comes before the first gameplay frame.
+            record_scene(world, file); // The entry prompt comes before the first gameplay frame.
             prepare_music(world, file);
             // The intro's noninteractive branch performs its normal backdrop and tint cleanup without a confirm.
             if (quick_loads_enabled(world) && (file == 15 || !movie_trap_pending(world))) demo = 1;

@@ -141,7 +141,7 @@ void display_card(int card, int& native_token_counter) {
     poll_commands();
     std::unique_lock lock(world_mutex);
     if (!world.ready || !save_binding_ready() || map_game->file() != 16 || card < 1 || card > stage_count) return;
-    publish_tracker_tab(world, 16);
+    record_scene(world, 16);
     const int file = story_files[card - 1];
     native_token_counter = std::clamp(world.count("Pizza Planet Token"), 0, 99);
     const int tickets = std::clamp(world.count("Final Showdown Ticket"), 0, 4);

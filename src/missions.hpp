@@ -16,6 +16,6 @@ private:
 // Class-only offers hide the randomized item name even when a private scout returns it.
 bool reveal_npc_item(const World& state, std::string_view location);
 
-// Also records the scene and queues the Mission Star of every checked mission. Requires a ready world.
-void publish_tracker_tab(World& state, int file);
+// Also queues the Mission Star of every checked mission. Requires a ready world.
+void record_scene(World& state, int file);
 }

@@ -310,7 +310,7 @@ std::string MissionProgress::tally(const std::string& category, int required) co
     return std::to_string(stars) + '/' + std::to_string(required);
 }
 
-void publish_tracker_tab(World& state, int file) {
+void record_scene(World& state, int file) {
     state.current_file = file;
     // The selector may receive a remote check or reconnect while no gameplay frames are running.
     reconcile_missions(state);
@@ -321,7 +321,7 @@ void publish_tracker_tab(World& state, int file) {
 void missions_frame(Game& game, World& state, bool after) {
     if (!state.ready) return;
     const int file = game.file();
-    if (after) publish_tracker_tab(state, file);
+    if (after) record_scene(state, file);
     npc_dialogue_frame(game, state, file, after);
 }
 
