@@ -79,7 +79,8 @@ std::string location(int file, const char* objective) {
 void restore_map_progress(Game& game, const World& state) {
     for (int file : story_files) {
         if (file % 3 == 0) {
-            const bool cleared = file == 15 ? state.finished : state.checked(location(file, "Defeat Reward 1"));
+            const bool cleared = file == 15 ? state.finished : state.checked(location(file, "Defeat Reward 1")) &&
+                                                               state.checked(location(file, "Defeat Reward 2"));
             saved(game, file) = cleared ? 0x80 : 0;
         } else {
             auto& bits = saved(game, file);
@@ -94,33 +95,9 @@ void restore_map_progress(Game& game, const World& state) {
     }
 }
 
-struct PickupSlot { std::int32_t link, state; std::uint32_t y_address; std::int32_t timer; };
-static_assert(sizeof(PickupSlot) == 16);
-
-int collected_slots(const Game& game) {
-    const auto& slots = game.at<PickupSlot[5]>("Toy2::Collectables::g_pickupSlots");
-    int bits = 0;
-    for (int i = 0; i < 5; ++i) {
-        if (slots[i].state == 2) bits |= 1 << i;
-    }
-    return bits;
-}
-
-// The PC decompilation names the routines for Bombs Away and Slime Time in reverse.
-bool in_victory_sequence(const Game& game, int file) {
-    switch (file) {
-    case 6:  return game.at<int>("Toy2::SlimeTime::g_slimeManState") >= 3;
-    case 3:  return game.at<int>("Toy2::BombsAway::g_bossState") >= 1000;
-    case 9:  return game.at<int>("Toy2::BarnEncounter::g_unk52FC04") >= 4;
-    case 12: return game.at<int>("Toy2::EvilEmperorZurg::g_unk52FE24") >= 3;
-    case 15: return game.at<int>("Toy2::FinalShowdown::g_unk530064") == 5;
-    default: return false;
-    }
-}
-
 struct Update {
-    int file = 0, slots = 0;
-    bool won = false;
+    int file = 0;
+    std::uint8_t saved = 0;
 };
 Update before;
 
@@ -407,17 +384,18 @@ void progress_frame(Game& game, World& state, bool after) {
     if (!state.ready) return;
     const int file = game.file();
     if (!after) {
-        before = {file, file % 3 ? collected_slots(game) : 0, in_victory_sequence(game, file)};
+        before = {file, saved(game, file)};
         return;
     }
     if (before.file != file) return;
 
+    // The game sets a token's bit as Buzz picks it up, and a boss stage's byte to 0x80 as its victory sequence starts.
+    const int earned = saved(game, file) & ~before.saved;
     if (file % 3) {
-        const int touched = (collected_slots(game) & ~before.slots) & saved(game, file);
         for (int slot = 0; slot < 5; ++slot) {
-            if (touched & (1 << slot)) state.check(location(file, objectives[slot]));
+            if (earned & (1 << slot)) state.check(location(file, objectives[slot]));
         }
-    } else if (!before.won && saved(game, file) == 0x80 && in_victory_sequence(game, file)) {
+    } else if (earned & 0x80) {
         if (file == 15) {
             if (!missing_final_souls(state)) state.goal();
         } else if (boss_souls_ready(state, file)) {
