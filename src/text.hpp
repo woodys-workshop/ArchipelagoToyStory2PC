@@ -1,5 +1,6 @@
 #pragma once
 
+#include <charconv>
 #include <string>
 #include <string_view>
 
@@ -17,4 +18,10 @@ inline std::string lower(std::string_view text) {
 }
 
 inline bool control_character(unsigned char c) { return c < 32 || c == 127; }
+
+// The whole text as one decimal number of type T.
+template<class T> bool parse_number(std::string_view text, T& value) {
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
 }

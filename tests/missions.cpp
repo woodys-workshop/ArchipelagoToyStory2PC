@@ -1,5 +1,4 @@
 #include "../src/coins.cpp"
-#include "../src/commands.hpp"
 #include "../src/missions.hpp"
 #include "../src/russian_subtitle.hpp"
 #include "../src/state.hpp"
@@ -594,7 +593,7 @@ std::uintptr_t Game::address(std::string_view name) const {
 
 void moves_committed(const World&) {}
 bool coinlog_enabled() { return false; }
-void log(std::string_view) { std::abort(); }
+void log(std::string_view, std::string_view) { std::abort(); }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }
 
 } // namespace ap

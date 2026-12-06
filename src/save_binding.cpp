@@ -1,5 +1,4 @@
 #include "save_binding.hpp"
-#include "api.hpp"
 #include "hooks.hpp"
 
 #include <algorithm>
@@ -122,9 +121,7 @@ bool install_save_binding(const Game& game, std::string& reason) {
     unsigned opens = 0, labels = 0, records = 0;
     for (auto site = writer - 0xb0; site + 5 <= menu + 0xa00; ++site) {
         if (*reinterpret_cast<const unsigned char*>(site) != 0xe8) continue;
-        std::int32_t offset;
-        std::memcpy(&offset, reinterpret_cast<const void*>(site + 1), sizeof(offset));
-        auto target = site + 5 + offset;
+        auto target = site + 5 + operand<std::int32_t>(reinterpret_cast<const void*>(site + 1));
         if (target == fopen_address) {
             if (!register_game_call(site, target, open_slot, reason)) return false;
             ++opens;

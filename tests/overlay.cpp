@@ -128,7 +128,7 @@ static void frame(const HudLine& expected, int black = 0, bool stock_only = fals
 static void step(std::string_view expected) { frame({{std::string(expected)}}); }
 static void post(OverlayCategory c, std::string_view msg) {
     std::lock_guard lock(world_mutex);
-    queue_overlay(world, c, msg);
+    queue_overlay(world, c, {{std::string(msg)}});
 }
 
 static void row_number_atlas() {

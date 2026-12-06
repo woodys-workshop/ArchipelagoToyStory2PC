@@ -56,7 +56,7 @@ int missing_final_souls(const World&) { return 2; }
 bool boss_souls_ready(const World&, int) { return false; }
 bool level_accessible(const World&, int file) { return file != 7 && file != 15; }
 
-void log(std::string_view message) {
+void log(std::string_view message, std::string_view) {
     std::lock_guard lock(fixture_mutex);
     logs += message;
     logs += '\n';

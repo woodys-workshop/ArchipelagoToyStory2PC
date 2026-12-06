@@ -1,36 +1,18 @@
 #include "souls.hpp"
 #include "russian_subtitle.hpp"
-#include "api.hpp"
 #include "hooks.hpp"
-#include "save_binding.hpp"
+#include "level_records.hpp"
 
 #include <bitset>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 
 namespace ap {
 namespace {
-struct Point { int x, y, z; };
 Point operator+(Point a, Point b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Point operator-(Point a, Point b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Point fixed(Point p) { return {32 * p.x, 32 * p.y, 32 * p.z}; }
-
-// The original executable is i386. Its actor pool always contains 64 of these records.
-struct Actor {
-    Point pos;
-    std::int16_t pitch, yaw, roll, animation, creature;
-    std::byte model[0x2a];
-    std::uint16_t flags;
-    std::int16_t visibility;
-    int vx, gravity, vz;
-    Point boundary, target;
-    int target_yaw;
-    std::int8_t area;
-    std::byte ai[0x23];
-    int floor;
-    std::uint32_t behavior, spawn;
-};
-static_assert(sizeof(Actor) == 0x9c && offsetof(Actor, flags) == 0x40 && offsetof(Actor, area) == 0x6c && offsetof(Actor, floor) == 0x90);
 
 struct TalkPath { std::uint16_t count, type; Point point[38]; }; // Point 0: where Buzz stands. Point 1: the speaker.
 struct CameraTargets { Point pos, focus, eye; };
@@ -202,14 +184,6 @@ bool relocate_rex(Game& game, Actor& actor, const RexScene& scene, const Spot& s
     return true;
 }
 
-class RexRecord {
-    TalkPath*& entry;
-    TalkPath* original;
-public:
-    RexRecord() : entry(records(*current_game)[tick.rex->record]), original(entry) { entry = &tick.path; }
-    ~RexRecord() { entry = original; }
-};
-
 bool talking_to_rex() {
     auto script = current_game->address("Toy2::Dialogue::g_dialogueScript");
     auto cursor = current_game->at<std::uintptr_t>("Toy2::Camera::g_unk50A294");
@@ -240,7 +214,7 @@ void cutscene() {
         last_position = position;
         last_turn = tick.platform_turn;
     }
-    RexRecord use_placement;
+    ScopedValue use_placement(records(*current_game)[tick.rex->record], &tick.path);
     native_cutscene();
     // The dialogue's ground query can miss Rex's hiding spot or snap him to a different floor.
     auto& rex = actors(*current_game)[tick.rex->slot];
@@ -264,12 +238,9 @@ void rex_dialogue(int actor, int record, const char* text, int angle, int camera
             text = translated.c_str();
         }
     }
-    if (eligible && tick.relocated) {
-        RexRecord use_placement;
-        native_dialogue(actor, record, text, angle, camera, reward);
-    } else {
-        native_dialogue(actor, record, text, angle, camera, reward);
-    }
+    std::optional<ScopedValue<TalkPath*>> use_placement;
+    if (eligible && tick.relocated) use_placement.emplace(records(*current_game)[tick.rex->record], &tick.path);
+    native_dialogue(actor, record, text, angle, camera, reward);
     if (eligible && talking_to_rex()) {
         std::lock_guard lock(world_mutex);
         if (world.ready && save_binding_ready()) {
@@ -283,15 +254,9 @@ void cull(void* camera) {
     auto* slots = actors(*current_game);
     // Buzz's gameplay update has advanced the moving floor since the camera script ran.
     if (tick.ride) relocate_rex(*current_game, slots[tick.rex->slot], *tick.rex, *tick.ride);
-    if (tick.show_rex) {
-        auto& area = slots[tick.rex->slot].area;
-        const auto original = area;
-        area = 0;
-        native_cull(camera);
-        area = original;
-    } else {
-        native_cull(camera);
-    }
+    std::optional<ScopedValue<std::int8_t>> visible_area;
+    if (tick.show_rex) visible_area.emplace(slots[tick.rex->slot].area, 0);
+    native_cull(camera);
     // UpdateActors removes 0x2000 entries before AI, damage, collision and rendering.
     for (std::size_t i = 0; i < tick.hidden.size(); ++i) {
         if (tick.hidden[i]) slots[i].flags = (slots[i].flags & ~0x203u) | 0x2000u;
@@ -303,21 +268,12 @@ void level_script(int file) {
     // A relocated Rex can share a miniboss intro trigger. Keep the unstarted arena pending until Rex finishes.
     const bool wait_for_rex = tick.relocated && arena && current_game->at<int>(arena) == 0 &&
         ((actors(*current_game)[tick.rex->slot].flags & 0x200) || talking_to_rex());
-    if ((!tick.blocked && !wait_for_rex) || file != tick.file) {
-        native_level(file);
-        return;
-    }
-    if (file % 3 == 0) return;
-    if (!arena) {
-        native_level(file); // The Tin Robot starts its own fight in its AI callback.
-        return;
-    }
-    auto& stage = current_game->at<int>(arena);
-    const int original = stage;
+    const bool blocked = (tick.blocked || wait_for_rex) && file == tick.file;
+    if (blocked && file % 3 == 0) return;
+    std::optional<ScopedValue<int>> pending;
     // The kite's terminal state also retracts its separate tail without awarding its token.
-    stage = file == 2 ? 200 : -1;
-    native_level(file);
-    stage = original;
+    if (blocked && arena) pending.emplace(current_game->at<int>(arena), file == 2 ? 200 : -1);
+    native_level(file); // Without an arena state, the Tin Robot starts its own fight in its AI callback.
 }
 
 } // namespace

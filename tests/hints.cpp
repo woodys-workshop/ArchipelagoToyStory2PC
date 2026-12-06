@@ -24,11 +24,12 @@ std::string client_command(World&, std::string_view line, std::vector<std::strin
     command = line;
     return "reply";
 }
-void queue_overlay(const World&, OverlayCategory category, std::string_view text) {
-    assert(category == OverlayCategory::system);
-    notice = text;
+bool queue_overlay(const World&, OverlayCategory category, const HudLine& text) {
+    assert(category == OverlayCategory::system && text.size() == 1);
+    notice = text[0].text;
+    return true;
 }
-void log(std::string_view text) { logged = text; }
+void log(std::string_view text, std::string_view) { logged = text; }
 int feed_mode(const World&) { return mode; }
 void set_item_feed(World&, int choice) {
     mode = choice;

@@ -8,7 +8,7 @@ int Game::file() const { std::abort(); }
 std::uintptr_t Game::address(std::string_view) const { std::abort(); }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }
 bool coinlog_enabled() { return false; }
-void log(std::string_view) { std::abort(); }
+void log(std::string_view, std::string_view) { std::abort(); }
 void moves_committed(const World&) { std::abort(); }
 }
 

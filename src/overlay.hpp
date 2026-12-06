@@ -1,14 +1,8 @@
 #pragma once
 
-#include <cstdint>
-#include <string>
-#include <string_view>
-#include <vector>
+#include "api.hpp"
 
 namespace ap {
-struct Game;
-struct World;
-
 enum class OverlayCategory { sent, received, system };
 // Vertex tints; stock keeps the gold glyphs. At the default gamma the renderer doubles each channel of the last three.
 enum class HudColor : std::uint32_t { stock, white = 0xffffffff, red = 0xffff0000, lime = 0xff00ff00, cyan = 0xff00ffff,
@@ -30,8 +24,6 @@ void reset_item_feed(); // Discard queued items and invalidate delayed deliverie
 // Read only with world_mutex held.
 std::uint64_t item_feed_revision();
 
-// Call with world_mutex held. System notices bypass item filtering.
-void queue_overlay(const World& state, OverlayCategory category, std::string_view text);
-// Returns true if the entry was queued.
+// Call with world_mutex held. System notices bypass item filtering. Returns true if the entry was queued.
 bool queue_overlay(const World& state, OverlayCategory category, const HudLine& text);
 }

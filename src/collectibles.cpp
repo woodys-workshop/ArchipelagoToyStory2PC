@@ -1,44 +1,19 @@
-#include "collectibles.hpp"
 #include "api.hpp"
 #include "collectible_map.hpp"
 #include "hooks.hpp"
+#include "level_records.hpp"
 #include "russian_subtitle.hpp"
-#include "save_binding.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdio>
-#include <limits>
 
 namespace ap {
 namespace {
 using namespace collectibles;
 
-struct Actor {
-    std::byte transform[0x14];
-    std::int16_t creature;
-    std::byte movement[0x2a];
-    std::uint16_t flags;
-    std::byte ai[0x3c];
-    std::int16_t phase;
-    std::byte animation[0x1c];
-};
-static_assert(sizeof(Actor) == 0x9c && offsetof(Actor, flags) == 0x40 && offsetof(Actor, phase) == 0x7e);
-
-struct Record {
-    std::int32_t x, y, z;
-    std::uint8_t link, flags;
-    std::int16_t floor;
-};
-struct PickupTable {
-    std::uint16_t count, type;
-    Record records[112];
-};
-static_assert(sizeof(Record) == 16 && sizeof(PickupTable) == 0x704);
 struct LevelGadget { std::uint8_t node, mask; };
 
-constexpr int hidden = std::numeric_limits<std::int32_t>::min();
 constexpr int grapple_bit = 16;
 // An unhandled category takes the normal disappear-and-sparkle path without granting anything.
 constexpr int check_only = 17;
@@ -52,7 +27,7 @@ struct Check {
 };
 struct LinkedCheck {
     const Pickup* source;
-    Record* record;
+    PickupRecord* record;
     Check check;
 };
 struct Visit {
@@ -64,12 +39,12 @@ struct Visit {
     std::vector<LinkedCheck> pickups;
     const Part* part = nullptr;
     std::string part_item, part_return;
-    Record* part_record = nullptr;
+    PickupRecord* part_record = nullptr;
     Check found;
     bool returned = false, can_return = false;
     std::uint8_t native_reward = 0;
     int gadget_bits = 0;
-    std::vector<std::pair<Record*, std::uint8_t>> grapple_refills;
+    std::vector<std::pair<PickupRecord*, std::uint8_t>> grapple_refills;
 };
 Visit visit;
 Game* game = nullptr;
@@ -84,10 +59,10 @@ void report(Check& check, World& state) {
     }
 }
 
-Record* find_record(int link, int expected_category) {
+PickupRecord* find_record(int link, int expected_category) {
     auto& table = game->at<PickupTable>("Toy2::Collectables::g_pickupTable");
     if (table.count > std::size(table.records)) return nullptr;
-    Record* found = nullptr;
+    PickupRecord* found = nullptr;
     for (unsigned i = 0; i < table.count; ++i) {
         if (table.records[i].link != link) continue;
         if (found) return nullptr;
@@ -96,7 +71,7 @@ Record* find_record(int link, int expected_category) {
     return found && native_classify(link) == expected_category ? found : nullptr;
 }
 
-void hide(Record& record) {
+void hide(PickupRecord& record) {
     if (record.y == hidden) return;
     record.y = hidden;
     auto scale = reinterpret_cast<void (*)(int, int, int, int)>(game->address("Nu3D::Link::SetScaleFromFixedOffsets"));

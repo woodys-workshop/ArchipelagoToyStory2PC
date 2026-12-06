@@ -1,5 +1,4 @@
 #include "../src/permessage_deflate.hpp"
-#include "../src/transport_error.hpp"
 #include "../src/websocket_frames.hpp"
 
 #include <zlib.h>

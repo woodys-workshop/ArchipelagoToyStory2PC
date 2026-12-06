@@ -1,11 +1,9 @@
-#include "extras.hpp"
 #include "api.hpp"
 #include "commands.hpp"
 #include "hooks.hpp"
 #include "missions.hpp"
 #include "moves.hpp"
 #include "overlay.hpp"
-#include "save_binding.hpp"
 
 #include <array>
 #include <chrono>
@@ -21,8 +19,7 @@ int (*native_intro)(int, int);
 int (*native_dispatch)(int);
 int (*native_track)(int, int);
 
-struct Point { std::int32_t x, y, z; };
-struct RopeRecord { std::uint16_t count, type; Point base; std::int32_t mode, height; };
+struct RopeRecord { std::uint16_t count, type; std::int32_t base[3], mode, height; };
 static_assert(offsetof(RopeRecord, mode) == 0x10);
 struct MoveableObject { char position_and_segment[0x16]; std::int16_t push_state; char progress_and_path[0x10]; };
 static_assert(offsetof(MoveableObject, push_state) == 0x16 && sizeof(MoveableObject) == 0x28);
@@ -225,7 +222,7 @@ void extra_buttons(const Game& game, World& state, int file) {
     if (native_track(song, 1)) {
         game.at<int>("AudioManager::g_curTrackIndex") = cue;
         playlist[cue] = song;
-        queue_overlay(state, OverlayCategory::system, std::string("Now Playing: ") + tracks[song]);
+        queue_overlay(state, OverlayCategory::system, {{std::string("Now Playing: ") + tracks[song]}});
     }
 }
 

@@ -1,8 +1,9 @@
 #pragma once
 
+#include "text.hpp"
+
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -32,8 +33,7 @@ inline bool valid_url(std::string_view url) {
     if (colon != authority.npos) {
         const auto port = authority.substr(colon + 1);
         unsigned n = 0;
-        auto [end, ec] = std::from_chars(port.data(), port.data() + port.size(), n);
-        if (ec != std::errc{} || end != port.data() + port.size() || n == 0 || n > 65535) return false;
+        if (!parse_number(port, n) || n == 0 || n > 65535) return false;
         authority = authority.substr(0, colon);
     }
     return !authority.empty() && std::isalnum(authority.front()) && std::isalnum(authority.back()) &&

@@ -1,5 +1,4 @@
 #include "missions.hpp"
-#include "commands.hpp"
 #include "russian_subtitle.hpp"
 
 #include <algorithm>
@@ -199,10 +198,7 @@ void native_dialogue(Game& game, const World& state, NpcDialogue& page) {
         } else {
             const auto& reward = it->second;
             auto who = "player " + std::to_string(reward.player);
-            if (state.command_room) {
-                auto alias = state.command_room->aliases.find(reward.player);
-                if (alias != state.command_room->aliases.end()) who = subtitle_name(alias->second, game.region);
-            }
+            if (state.command_room) who = subtitle_name(state.command_room->player_name(reward.player), game.region);
             auto label = subtitle_name(reward.label, game.region);
             text += " the reward for ";
             const std::string verb = " is ^";

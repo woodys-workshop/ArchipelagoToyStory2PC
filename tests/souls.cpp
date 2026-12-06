@@ -286,7 +286,7 @@ void relocated_rex_keeps_authored_height() {
 int Game::file() const { return ap::file; }
 bool save_binding_ready() { return bound; }
 void moves_committed(const World&) {}
-void log(std::string_view) {}
+void log(std::string_view, std::string_view) {}
 
 std::uintptr_t Game::address(std::string_view name) const {
     static const std::map<std::string_view, std::uintptr_t> symbols = {

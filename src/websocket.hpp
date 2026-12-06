@@ -2,20 +2,16 @@
 
 #include "version.h"
 
-#ifndef CURL_STATICLIB
-#define CURL_STATICLIB
-#endif
 #include <curl/curl.h>
 #include <wincrypt.h>
 
 #include "permessage_deflate.hpp"
-#include "transport_error.hpp"
+#include "text.hpp"
 #include "websocket_frames.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -24,10 +20,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-
-#pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "crypt32.lib")
 
 namespace ap::net {
 using namespace std::chrono_literals;
@@ -59,9 +51,7 @@ inline std::string endpoint(std::string_view url) {
         port = bracket + 1 == host.size() ? host.npos : bracket + 1;
     }
     if (port != host.npos) {
-        const char* last = host.data() + host.size();
-        const auto parsed = std::from_chars(host.data() + port + 1, last, number);
-        if (host[port] != ':' || parsed.ec != std::errc{} || parsed.ptr != last || !number || number > 65535) {
+        if (host[port] != ':' || !parse_number(host.substr(port + 1), number) || !number || number > 65535) {
             throw std::invalid_argument("Invalid server port. Enclose IPv6 addresses in brackets.");
         }
         host = host.substr(0, port);

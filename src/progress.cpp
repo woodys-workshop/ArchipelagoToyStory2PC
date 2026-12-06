@@ -318,9 +318,7 @@ bool install_title_display(Game& game, std::string& reason) {
     std::uint8_t args[7];
     native_menu_text = reinterpret_cast<decltype(native_menu_text)>(original_game_callee(entry, args, sizeof(args)));
     if (args[0] != 0x68 || args[5] != 0x6a || args[6] != 120) return refuse(reason, "Unrecognized Start Game label");
-    std::uint32_t label;
-    std::memcpy(&label, args + 1, sizeof(label));
-    native_start_text = reinterpret_cast<const char*>(label);
+    native_start_text = reinterpret_cast<const char*>(operand(args + 1));
     native_title_render = reinterpret_cast<decltype(native_title_render)>(game.address("Toy2::MainMenu::RenderMenu"));
     return register_game_call(entry, native_menu_text, title_entry, reason) &&
            (game.bad_ini || register_game_call(game.address("Toy2::MainMenu::Tick") + 0x114, native_title_render, press_jump_frame, reason));
@@ -349,14 +347,6 @@ bool install_progress_display(Game& game, std::string& reason) {
 
 bool level_accessible(const World& state, int file) {
     return level_gate(state, file).open();
-}
-
-void eject_locked_level(Game& game) {
-    auto& transition = game.at<std::int16_t>("Toy2::g_levelTransition");
-    if (transition != 0) return;
-    // Exit Level uses transition 5. The native fade starts as the timer crosses 46.
-    transition = 5;
-    game.at<std::int16_t>("Toy2::g_levelTransitionTimer") = 46;
 }
 
 std::uint32_t progress_map(Game& game, World& state) {

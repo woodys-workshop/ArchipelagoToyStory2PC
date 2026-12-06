@@ -1,10 +1,10 @@
 #include "state.hpp"
 #include "coin_map.hpp"
 #include "moves.hpp"
+#include "text.hpp"
 
 #include <algorithm>
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <iterator>
 #include <memory>
@@ -83,10 +83,8 @@ Progress deserialize(const std::string& bytes, const Json& room) {
 bool valid_coin(std::string_view key) {
     if (key.size() < 3 || key[0] < '0' || key[0] > '9' || key[1] != ':' || key[2] == '0') return false;
     unsigned index = 0;
-    const char* end = key.data() + key.size();
-    auto parsed = std::from_chars(key.data() + 2, end, index);
     const auto level = static_cast<unsigned>(key[0] - '0');
-    return parsed.ec == std::errc{} && parsed.ptr == end && level < std::size(coin_map::levels) &&
+    return parse_number(key.substr(2), index) && level < std::size(coin_map::levels) &&
            index > 0 && index <= static_cast<unsigned>(coin_map::levels[level].sources);
 }
 

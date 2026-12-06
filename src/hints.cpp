@@ -1,5 +1,4 @@
 #include "hints.hpp"
-#include "api.hpp"
 #include "collectible_map.hpp"
 #include "commands.hpp"
 #include "missions.hpp"
@@ -32,7 +31,7 @@ void hint_rex(World& state, int row) {
     std::vector<std::string> links;
     const auto reply = file % 3 == 0 ? "Rex does not hide in a boss stage." :
         client_command(state, "/hint_rex " + std::string(level_name(file)), links);
-    queue_overlay(state, OverlayCategory::system, reply);
+    queue_overlay(state, OverlayCategory::system, {{reply}});
     log(reply);
 }
 

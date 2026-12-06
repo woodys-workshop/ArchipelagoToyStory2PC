@@ -68,7 +68,35 @@ struct Receipt {
         return item == other.item && location == other.location && player == other.player && flags == other.flags;
     }
 };
-struct CommandRoom;
+
+// Room metadata for F8. Each connection builds its own, then publishes it and later updates under world_mutex.
+struct CommandRoom {
+    using Groups = std::map<std::string, std::vector<std::string>>;
+    std::map<int, std::string> aliases, games;
+    std::set<int> local_recipients; // The local slot and its item-link groups.
+    std::map<Id, std::string> item_names, location_names;
+    std::map<std::string, std::map<Id, std::string>> foreign_locations;
+    Groups item_groups, location_groups;
+    bool lobby_ready = false;
+
+    std::string player_name(int slot) const {
+        const auto alias = aliases.find(slot);
+        return alias == aliases.end() ? "Player " + std::to_string(slot) : alias->second;
+    }
+
+    std::string location_name(int slot, Id id) const {
+        if (id == -1) return "Cheat Console";
+        if (id == -2) return "Server";
+        auto origin = games.find(slot);
+        if (origin == games.end()) return "AP #" + std::to_string(id);
+        if (origin->second == "Toy Story 2") {
+            if (auto it = location_names.find(id); it != location_names.end()) return it->second;
+        } else if (auto pkg = foreign_locations.find(origin->second); pkg != foreign_locations.end()) {
+            if (auto it = pkg->second.find(id); it != pkg->second.end()) return it->second;
+        }
+        return origin->second + " #" + std::to_string(id);
+    }
+};
 
 struct NpcReward { std::string label; int player; bool progressive; };
 struct NpcDialogue {
@@ -115,7 +143,8 @@ struct World {
 // Shared by the game thread, the network worker and the command window. Hold world_mutex for every access.
 extern World world;
 extern std::mutex world_mutex;
-void log(std::string_view message);
+// The F8 window shows a public URL after the message as a link.
+void log(std::string_view message, std::string_view public_url = {});
 inline bool refuse(std::string& reason, std::string message) {
     reason = std::move(message);
     return false;
@@ -156,6 +185,11 @@ inline std::string_view level_name(int file) {
         "Al's Penthouse", "The Evil Emperor Zurg", "Airport Infiltration", "Tarmac Trouble", "Prospector Showdown"};
     return file > 0 && file < static_cast<int>(std::size(names)) ? names[file] : std::string_view{};
 }
+// Exit Level uses transition 5. The native fade starts as the timer crosses 46.
+inline void exit_level(const Game& game) {
+    game.at<std::int16_t>("Toy2::g_levelTransition") = 5;
+    game.at<std::int16_t>("Toy2::g_levelTransitionTimer") = 46;
+}
 
 // Called before (after = false) and after each native update of an accessible level, for a ready world with bound saves.
 // A family whose first call ran always gets its second, with a stopped World if those conditions ended.
@@ -166,4 +200,11 @@ void moves_frame(Game&, World&, bool after);
 void extras_frame(Game&, World&, bool after);
 void souls_frame(Game&, World&, bool after);
 void missions_frame(Game&, World&, bool after);
+// Register the ten toy removals, the contact classifier and the level-entry geometry call.
+bool install_collectible_hooks(Game&, std::string& reason);
+// Register coin drop, dialogue and sound calls before gameplay starts.
+bool install_coin_hooks(Game&, std::string& reason);
+void prepare_coin_hud();
+bool install_extras(const Game&, std::string& reason);
+void reset_extra_buttons();
 }

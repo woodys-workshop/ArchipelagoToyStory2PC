@@ -42,7 +42,7 @@ bool write_code(std::uintptr_t site, const void* bytes, std::size_t size) {
     std::memcpy(reinterpret_cast<void*>(site), bytes, size);
     return true;
 }
-void log(std::string_view message) { messages.emplace_back(message); }
+void log(std::string_view message, std::string_view) { messages.emplace_back(message); }
 void prepare_coin_hud() {}
 void measure_overlay_hud() {}
 bool save_binding_ready() { return bound; }

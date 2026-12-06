@@ -506,7 +506,7 @@ std::uintptr_t original_game_callee(std::uintptr_t, std::uint8_t*, std::size_t) 
 int Game::file() const { return 16; }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { std::abort(); }
 void moves_committed(const World&) { std::abort(); }
-void log(std::string_view) { std::abort(); }
+void log(std::string_view, std::string_view) { std::abort(); }
 } // namespace ap
 
 int main() {

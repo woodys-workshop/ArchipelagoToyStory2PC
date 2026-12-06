@@ -1,5 +1,4 @@
 #include "api.hpp"
-#include "commands.hpp"
 #include "missions.hpp"
 #include "overlay.hpp"
 #include "save_binding.hpp"
@@ -55,8 +54,7 @@ Id number(const Json& value, Id low = -max_id, Id high = max_id) {
 
 Id decimal(std::string_view s) {
     Id result = 0;
-    const auto [end, err] = std::from_chars(s.data(), s.data() + s.size(), result);
-    require(err == std::errc{} && end == s.data() + s.size(), "Expected a decimal ID");
+    require(parse_number(s, result), "Expected a decimal ID");
     return result;
 }
 
@@ -675,10 +673,7 @@ struct Room {
         flush_messages();
     }
 
-    std::string player_name(int id) const {
-        auto player = players.find(id);
-        return player == players.end() ? (id ? "Player " + std::to_string(id) : "Server") : player->second;
-    }
+    std::string player_name(int id) const { return id ? command_room->player_name(id) : "Server"; }
 
     void print(const Json& p) {
         PrintMessage message;

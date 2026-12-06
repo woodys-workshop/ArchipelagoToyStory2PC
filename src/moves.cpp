@@ -1,10 +1,8 @@
 #include "moves.hpp"
-#include "coins.hpp"
 #include "commands.hpp"
 #include "hooks.hpp"
 #include "overlay.hpp"
 #include "progress.hpp"
-#include "save_binding.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +15,6 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
-#include <utility>
 
 namespace ap {
 namespace {
@@ -143,13 +140,6 @@ std::uint8_t* watched_movies() {
     return reinterpret_cast<std::uint8_t*>(native_game->address("SaveManager::g_save0Data")) + movie_flags;
 }
 
-template<class T> struct ScopedValue {
-    T& setting;
-    T original;
-    ScopedValue(T& setting, T value) : setting(setting), original(std::exchange(setting, value)) {}
-    ~ScopedValue() { setting = original; }
-};
-
 void __cdecl play_movie(int id, int background, int force) {
     // The game calls here only for a level's introduction or a boss win. The movie player
     // releases DirectSound buffers, so calling it within a gameplay frame is unsafe.
@@ -217,8 +207,7 @@ bool movie_calls(const Game& game, std::string& reason) {
     // The US-family builds have two map calls; the other builds join those branches at one call.
     for (unsigned off : {0x576, 0x60c, 0x62b, 0x617}) {
         const auto site = run + off;
-        std::int32_t distance;
-        std::memcpy(&distance, reinterpret_cast<const void*>(site + 1), sizeof(distance));
+        const auto distance = operand<std::int32_t>(reinterpret_cast<const void*>(site + 1));
         if (*reinterpret_cast<const unsigned char*>(site) == 0xe8 && site + 5 + distance == target) offsets.push_back(off);
     }
     if (offsets != std::vector<unsigned>{0x576, 0x60c, 0x62b} && offsets != std::vector<unsigned>{0x576, 0x617}) return refuse(reason, "Unrecognized native level movie calls");
@@ -228,10 +217,7 @@ bool movie_calls(const Game& game, std::string& reason) {
     // The localized results routine is unnamed in several symbol tables. Resolve it from Run's
     // call immediately before its checked story-index and watched-byte loads.
     auto clear = reinterpret_cast<const std::uint8_t*>(run + 0x533);
-    std::uint32_t delta, index, flags;
-    std::memcpy(&delta, clear + 1, 4);
-    std::memcpy(&index, clear + 8, 4);
-    std::memcpy(&flags, clear + 16, 4);
+    const auto delta = operand(clear + 1), index = operand(clear + 8), flags = operand(clear + 16);
     if (clear[0] != 0xe8 || std::memcmp(clear + 5, "\x0f\xbf\x05", 3) || std::memcmp(clear + 12, "\x33\xd2\x8a\x90", 4) ||
         index != game.address("Toy2::g_levelIndex") || flags != game.address("SaveManager::g_save0Data") + movie_flags + 1)
         return refuse(reason, "Unrecognized boss movie decision");
@@ -426,22 +412,17 @@ void sound_effects(Game& game, World& state, int dt) {
     }
 }
 
-void exit_to_map(Game& game) {
-    game.at<std::int16_t>("Toy2::g_levelTransition") = 5;
-    game.at<std::int16_t>("Toy2::g_levelTransitionTimer") = 46;
-}
-
 // Never Game Over: a death on the last life restores five lives and returns Buzz to the map.
 bool rescue_last_life(Game& game, const World& state, Buzz& buzz, int cap) {
     if (buzz.lives != 0 || !state.option("never_game_over")) return false;
     buzz.lives = 5;
     buzz.health = static_cast<short>(cap);
-    exit_to_map(game);
+    exit_level(game);
     return true;
 }
 
 void start_exit(Game& game) {
-    if (!(visit.file % 3)) { exit_to_map(game); return; }
+    if (!(visit.file % 3)) { exit_level(game); return; }
     // Use the token's own fly-out sequence; no pickup slot or save byte is touched.
     game.at<int>("Toy2::g_unk830CC4") = 1;
     visit.ejecting = true;

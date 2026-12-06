@@ -3,7 +3,6 @@
 #include "websocket.hpp"
 
 #include <algorithm>
-#include <charconv>
 
 namespace ap {
 namespace {
@@ -52,8 +51,7 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
         if (section == "client") {
             if (name == "commandkey") {
                 unsigned number = 0;
-                const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), number);
-                if (ec != std::errc{} || end != value.data() + value.size() || number > 254) {
+                if (!parse_number(value, number) || number > 254) {
                     return "Set CommandKey to a number from 0 to 254.";
                 }
                 config.command_key = static_cast<int>(number);

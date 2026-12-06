@@ -1,6 +1,5 @@
 #include "commands.hpp"
 #include "config.hpp"
-#include "entry.hpp"
 #include "hints.hpp"
 #include "text.hpp"
 #include "version.h"
@@ -18,12 +17,7 @@ struct LogFile {
     std::string password;
     std::uintmax_t bytes = 0;
     bool enabled = false;
-};
-
-LogFile& log_file() {
-    static LogFile file;
-    return file;
-}
+} log_file;
 
 void start(HMODULE module) {
     wchar_t name[32768];
@@ -44,7 +38,7 @@ void start(HMODULE module) {
     const bool runtime_ready = std::filesystem::is_directory(std::filesystem::symlink_status(runtime, error));
     if (!runtime_ready && config) return;
     {
-        auto& file = log_file();
+        auto& file = log_file;
         std::lock_guard lock(file.mutex);
         file.password = settings.password;
         file.enabled = true;
@@ -92,10 +86,10 @@ DWORD WINAPI worker(void* module) {
     }
     return 0;
 }
-}
 
+// Log the full line with credentials redacted. Return its sanitized label for the panel.
 std::optional<std::string> write_log_line(std::string_view label, std::string_view public_url) {
-    auto& file = log_file();
+    auto& file = log_file;
     std::lock_guard lock(file.mutex);
     if (!file.enabled) return std::nullopt;
     std::string line(label);
@@ -128,9 +122,10 @@ std::optional<std::string> write_log_line(std::string_view label, std::string_vi
     line.resize(label_size);
     return line;
 }
+}
 
-void log(std::string_view message) {
-    if (auto line = write_log_line(message, {})) command_log(*line);
+void log(std::string_view message, std::string_view public_url) {
+    if (auto label = write_log_line(message, public_url)) command_log(*label, public_url);
 }
 
 }

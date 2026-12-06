@@ -1,7 +1,5 @@
 #pragma once
 
-#include "transport_error.hpp"
-
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -13,6 +11,11 @@
 #include <utility>
 
 namespace ap::net {
+class TransportError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 enum class FrameType : unsigned char { continuation = 0, text = 1, binary = 2, close = 8, ping = 9, pong = 10 };
 
 struct FrameMessage {

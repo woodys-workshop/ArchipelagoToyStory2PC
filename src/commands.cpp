@@ -1,5 +1,4 @@
 #include "commands.hpp"
-#include "api.hpp"
 #include "coin_map.hpp"
 #include "collectible_map.hpp"
 #include "missions.hpp"
@@ -10,7 +9,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <sstream>
 
 namespace ap {
@@ -50,8 +48,7 @@ bool parse_list(ListQuery& query) {
     const auto flag = arg.rfind("--page");
     if (flag != arg.npos && (flag == 0 || arg[flag - 1] == ' ') && (flag + 6 == arg.size() || arg[flag + 6] == ' ')) {
         auto digits = trim(arg.substr(flag + 6));
-        auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), query.page);
-        if (error != std::errc{} || end != digits.data() + digits.size() || !query.page) return false;
+        if (!parse_number(digits, query.page) || !query.page) return false;
         arg = trim(arg.substr(0, flag));
     }
     if (arg.size() >= 2 && arg.front() == arg.back() && (arg.front() == '"' || arg.front() == '\'')) {
@@ -139,8 +136,7 @@ std::string received_list(const World& state, const ListQuery& query) {
         const auto& r = state.receipts[i];
         auto source = room->location_name(r.player, r.location);
         std::replace_if(source.begin(), source.end(), control_character, ' ');
-        std::string player = "Archipelago";
-        if (r.player) player = room->aliases.count(r.player) ? room->aliases.at(r.player) : "Player " + std::to_string(r.player);
+        const auto player = r.player ? room->player_name(r.player) : "Archipelago";
         out << i + 1 << ". " << room->item_names.at(r.item) << " from " << source << " by " << player;
     });
 }
@@ -151,11 +147,14 @@ std::string_view objective(std::string_view location) {
 }
 
 int level_file(std::string_view name) {
+    // Abbreviations of the AP catalog's stage names, indexed by PC file: 3 is Slime Time and 6 Bombs Away.
+    constexpr const char* abbreviations[] = {"", "ah", "an", "st", "cy", "ag", "ba", "atb", "asl", "tbe", "eh", "ap",
+        "zurg", "ai", "tt", "fs"};
     auto key = lower(name);
     if (key == "aag") key = "ag";
     if (key == "final showdown") return 15;
     for (int file = 1; file <= 15; ++file) {
-        if (key == level_abbreviations[file] || key == lower(level_name(file))) return file;
+        if (key == abbreviations[file] || key == lower(level_name(file))) return file;
     }
     return 0;
 }
@@ -291,8 +290,7 @@ void explain_objective(std::ostringstream& out, const World& state, int file, st
         int n = 0;
         if (shop || bundle) {
             auto num = task.substr(task.rfind(' ') + 1);
-            auto [end, error] = std::from_chars(num.data(), num.data() + num.size(), n);
-            if (error != std::errc{} || end != num.data() + num.size() || n < 1) return;
+            if (!parse_number(num, n) || n < 1) return;
         }
         if (bundle) {
             const int size = state.option("coinsanity_checks_bundle_size");

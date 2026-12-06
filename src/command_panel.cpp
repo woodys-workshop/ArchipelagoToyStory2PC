@@ -1,6 +1,4 @@
 #include "commands.hpp"
-#include "api.hpp"
-#include "entry.hpp"
 #include "skip_videos.hpp"
 #include "text.hpp"
 
@@ -11,8 +9,6 @@
 #include <windows.h>
 #include <richedit.h>
 #include <shellapi.h>
-
-#pragma comment(lib, "shell32.lib")
 
 namespace ap {
 namespace {
@@ -42,19 +38,6 @@ std::wstring wide(std::string_view text) {
     std::wstring value(MultiByteToWideChar(CP_UTF8, 0, text.data(), size, nullptr, 0), L'\0');
     if (!value.empty()) MultiByteToWideChar(CP_UTF8, 0, text.data(), size, value.data(), static_cast<int>(value.size()));
     return value;
-}
-
-void append_line(std::string_view label, std::string_view public_url) {
-    auto text = wide(label.substr(0, 8192));
-    text.append(public_url.begin(), public_url.end());
-    std::lock_guard lock(panel_mutex);
-    history.push_back({std::move(text), static_cast<LONG>(public_url.size())});
-    history_size += history.back().text.size() + 2;
-    while (history_size > max_history) {
-        history_size -= history.front().text.size() + 2;
-        history.pop_front();
-    }
-    if (panel && !update_posted) update_posted = PostMessageW(panel, refresh, 0, 0) != FALSE;
 }
 
 void update_messages(HWND window) {
@@ -131,7 +114,7 @@ void submit(HWND window) {
         auto end = lines.find('\n');
         auto line = lines.substr(0, end);
         auto url = offered_video(line, links);
-        if (auto label = write_log_line(line.substr(0, line.size() - url.size()), url)) append_line(*label, url);
+        log(line.substr(0, line.size() - url.size()), url);
         if (end == lines.npos) break;
         lines.remove_prefix(end + 1);
     }
@@ -294,8 +277,17 @@ void open_command_panel(HWND owner) {
 }
 } // namespace
 
-void command_log(std::string_view message) {
-    append_line(message, {});
+void command_log(std::string_view label, std::string_view public_url) {
+    auto text = wide(label.substr(0, 8192));
+    text.append(public_url.begin(), public_url.end());
+    std::lock_guard lock(panel_mutex);
+    history.push_back({std::move(text), static_cast<LONG>(public_url.size())});
+    history_size += history.back().text.size() + 2;
+    while (history_size > max_history) {
+        history_size -= history.front().text.size() + 2;
+        history.pop_front();
+    }
+    if (panel && !update_posted) update_posted = PostMessageW(panel, refresh, 0, 0) != FALSE;
 }
 
 void bind_command_key(int key) {

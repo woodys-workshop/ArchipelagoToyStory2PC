@@ -1,47 +1,23 @@
-#include "coins.hpp"
 #include "api.hpp"
 #include "coin_map.hpp"
 #include "commands.hpp"
 #include "hooks.hpp"
+#include "level_records.hpp"
 #include "russian_subtitle.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
-#include <limits>
 
 namespace ap {
 namespace {
 using coin_map::Level;
 constexpr Id locations_base = 0x75320000 + 1000;
-constexpr int hidden = std::numeric_limits<std::int32_t>::min();
 constexpr int no_drop = 0x0800;
 constexpr int plane_box = 0x19;
 constexpr int ground_flags = 0x80 | 17; // A ground coin armed by the renderer: bit 7 plus its pickup radius of 17.
 using Sources = std::bitset<104>; // One-based AP source indices, including all 103 in Alleys.
-
-struct GroundCoin {
-    std::int32_t x, y, z;
-    std::uint8_t link, flags;
-    std::int16_t floor;
-};
-struct PickupTable {
-    std::uint16_t count, type;
-    GroundCoin records[112];
-};
-struct Actor {
-    std::byte transform[0x14];
-    std::int16_t creature;
-    std::byte model[0x2a];
-    std::uint16_t flags;
-    std::byte movement[0x38];
-    std::int16_t respawn, cooldown, phase;
-    std::byte script[0x1c];
-};
-static_assert(sizeof(GroundCoin) == 16 && sizeof(PickupTable) == 0x704);
-static_assert(sizeof(Actor) == 0x9c && offsetof(Actor, flags) == 0x40 &&
-              offsetof(Actor, respawn) == 0x7a && offsetof(Actor, phase) == 0x7e);
 
 Game* pc;
 void (*native_kill)(Actor*, int);

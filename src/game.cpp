@@ -1,15 +1,10 @@
 #include "api.hpp"
-#include "coins.hpp"
-#include "collectibles.hpp"
 #include "commands.hpp"
-#include "diagnostics.hpp"
-#include "extras.hpp"
 #include "hooks.hpp"
 #include "missions.hpp"
 #include "moves.hpp"
 #include "overlay.hpp"
 #include "progress.hpp"
-#include "save_binding.hpp"
 #include "souls.hpp"
 
 #include <windows.h>
@@ -21,9 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
-
-#pragma comment(lib, "crypt32.lib")
-#pragma comment(lib, "user32.lib")
+#include <tuple>
 
 namespace ap {
 namespace {
@@ -34,12 +27,6 @@ const Region* release = nullptr;
 std::uintptr_t base, text_start;
 std::vector<unsigned char> original_text;
 Game* installed_game = nullptr;
-
-std::uint32_t operand(const void* address) {
-    std::uint32_t value;
-    std::memcpy(&value, address, sizeof(value));
-    return value;
-}
 
 // All callers have a verified file hash. Apply its HIGHLOW relocations to the saved code
 // so comparing function entries works at the loaded base as well as the preferred one.
@@ -64,8 +51,7 @@ void remember_text(const std::vector<unsigned char>& file, const IMAGE_NT_HEADER
     for (std::size_t offset = 0; offset + 8 <= dir.Size;) {
         const auto page = operand(data + offset), length = operand(data + offset + 4);
         for (std::size_t i = 8; i + 2 <= length; i += 2) {
-            std::uint16_t entry;
-            std::memcpy(&entry, data + offset + i, 2);
+            const auto entry = operand<std::uint16_t>(data + offset + i);
             auto at = page + (entry & 0xfff) - opt.BaseOfCode;
             if (entry >> 12 != IMAGE_REL_BASED_HIGHLOW || at > original_text.size() - 4) continue;
             auto value = operand(original_text.data() + at) + delta;
@@ -145,6 +131,18 @@ void stop_gameplay(const char* details) noexcept {
     } catch (...) {} // Cleanup must continue even after an allocation or logging failure.
 }
 
+void trace_game_progress(const Game& game, const World& state, int file) {
+    if (!state.ready || state.option("turn_debug_off")) return;
+    std::tuple now{file, state.online, state.checked_ids.size(), state.pending_ids.size(), state.receipts.size(), state.finished};
+    static decltype(now) previous; // No caller passes file 0, so the first sample is logged.
+    if (now == previous) return;
+    previous = now;
+    const auto name = file == 16 ? std::string_view("Level Select") : level_name(file);
+    log("Game: " + game.region + ", " + std::string(name) + (state.online ? ", online" : ", offline") +
+        ", checks=" + std::to_string(state.checked_ids.size()) + ", pending=" + std::to_string(state.pending_ids.size()) +
+        ", received=" + std::to_string(state.receipts.size()) + (state.finished ? ", goal reached" : ""));
+}
+
 using FrameFamily = void (*)(Game&, World&, bool);
 constexpr FrameFamily families[] = {progress_frame, collectibles_frame, coins_frame, moves_frame,
                                    extras_frame, souls_frame, missions_frame};
@@ -198,7 +196,8 @@ int __cdecl before_update(int) {
             }
         } else {
             reset_extra_buttons();
-            if (level) eject_locked_level(game);
+            // A locked level. An existing transition keeps its own countdown.
+            if (level && !game.at<std::int16_t>("Toy2::g_levelTransition")) exit_level(game);
         }
     } catch (const std::exception& e) { stop_gameplay(e.what()); }
     if (!world.ready) finish_update(game, false);

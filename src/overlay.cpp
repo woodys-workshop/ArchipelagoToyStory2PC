@@ -1,10 +1,7 @@
 #include "overlay.hpp"
-#include "api.hpp"
-#include "commands.hpp"
 #include "hints.hpp"
 #include "hooks.hpp"
 #include "overlay_font.hpp"
-#include "save_binding.hpp"
 
 #include <algorithm>
 #include <array>
@@ -114,9 +111,7 @@ void show_shop(Page& page, const World& state) {
         if (found == state.npc_rewards.end()) line.push_back({state.online ? "Waiting for the room..." : "Room offline."});
         else {
             const auto& reward = found->second;
-            std::string who = "Player " + std::to_string(reward.player);
-            const auto& aliases = state.command_room->aliases;
-            if (auto it = aliases.find(reward.player); it != aliases.end()) who = it->second;
+            auto who = state.command_room->player_name(reward.player);
             if (who.size() > 24) who = who.substr(0, 21) + "...";
             line.push_back({who + "'s "});
             line.push_back({reward.label, reward.progressive ? HudColor::lime : HudColor::stock});
@@ -133,10 +128,7 @@ void show_russian_reward(Page& page, const World& state) {
     const auto reward = state.npc_rewards.find(talk.reward);
     if (reward == state.npc_rewards.end()) return;
     if (!talk.class_only) page.entries.push_back({wrap({{"Item: "}, {reward->second.label, HudColor::lime}})});
-    if (state.command_room) {
-        const auto alias = state.command_room->aliases.find(reward->second.player);
-        if (alias != state.command_room->aliases.end()) page.entries.push_back({wrap({{"For: "}, {alias->second}})});
-    }
+    if (state.command_room) page.entries.push_back({wrap({{"For: "}, {state.command_room->player_name(reward->second.player)}})});
 }
 
 bool visible_message(Page& page) {
@@ -295,10 +287,6 @@ void set_item_feed(World& state, int mode) {
     state.local["pending_feed_base"] = nullptr; // This selection has not been sent.
     reset_item_feed();
     queue_overlay(state, OverlayCategory::system, {{"Item Feed: "}, {names[mode], HudColor::lime}});
-}
-
-void queue_overlay(const World& state, OverlayCategory category, std::string_view text) {
-    queue_overlay(state, category, HudLine{{std::string(text.substr(0, 512))}});
 }
 
 bool queue_overlay(const World& state, OverlayCategory category, const HudLine& text) {

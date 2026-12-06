@@ -38,7 +38,7 @@ bool quick_loads_enabled(const World&) { return false; }
 bool movie_trap_pending(World&) { return false; }
 bool register_game_call(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::string&) { return false; }
 void publish_tracker_tab(World&, int) {}
-void queue_overlay(const World&, OverlayCategory, std::string_view) {}
+bool queue_overlay(const World&, OverlayCategory, const HudLine&) { return true; }
 static int play(int song, int loop) {
     assert(loop == 1);
     songs.push_back(song);

@@ -1,4 +1,3 @@
-#include "../src/transport_error.hpp"
 #include "../src/websocket_frames.hpp"
 
 #include <cassert>

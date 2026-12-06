@@ -99,7 +99,7 @@ static void check_panel(HWND window) {
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     auto length = GetTempPathW(MAX_PATH, temp);
     assert(length && length < MAX_PATH && GetTempFileNameW(temp, L"apv", 0, path));
-    auto& file = ap::log_file();
+    auto& file = ap::log_file;
     file.path = path;
     file.output.open(file.path, std::ios::binary | std::ios::trunc);
     assert(file.output.is_open());
