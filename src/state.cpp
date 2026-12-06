@@ -6,7 +6,6 @@
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
-#include <fstream>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -27,18 +26,14 @@ namespace ap {
 World world;
 std::mutex world_mutex;
 
+// A journal receipt is [item, location, player, flags].
+static void to_json(Json& j, const Receipt& r) { j = {r.item, r.location, r.player, r.flags}; }
+static void from_json(const Json& j, Receipt& r) { r = {j.at(0).get<Id>(), j.at(1).get<Id>(), j.at(2).get<int>(), j.at(3).get<int>()}; }
+
 namespace {
 namespace fs = std::filesystem;
 constexpr std::size_t max_packets = 128;
 constexpr std::size_t max_file_bytes = 8 * 1024 * 1024;
-
-void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
-}
-
-bool subset(const std::set<Id>& small, const std::set<Id>& large) {
-    return std::includes(large.begin(), large.end(), small.begin(), small.end());
-}
 
 void count_receipts(const World& state, decltype(World::inventory)& counts,
                     const std::vector<Receipt>& items, std::size_t first, std::size_t end) {
@@ -71,35 +66,16 @@ Json room_record(const Config& config, const World& state) {
 }
 
 Json serialize(const Json& room, const Progress& progress) {
-    Json items = Json::array();
-    for (const auto& r : progress.items) items.push_back({r.item, r.location, r.player, r.flags});
     return {{"version", 1}, {"room", room}, {"checked", progress.checked}, {"pending", progress.pending},
-            {"items", std::move(items)}, {"local", progress.local}, {"goal", progress.goal}};
-}
-
-std::set<Id> read_set(const Json& ids) {
-    std::set<Id> result;
-    require(ids.is_array() && ids.size() <= max_locations, "Invalid journal location list");
-    for (const auto& id : ids) {
-        require(in_range(id, 1, max_id) && result.insert(id.get<Id>()).second, "Invalid or duplicate journal location");
-    }
-    return result;
+            {"items", progress.items}, {"local", progress.local}, {"goal", progress.goal}};
 }
 
 Progress deserialize(const std::string& bytes, const Json& room) {
-    Json data = parse_json(bytes);
-    require(data.is_object() && data.size() == 7 && in_range(data.at("version"), 1, 1), "Unsupported journal format");
-    // JSON equality permits floats to compare equal to integers. The saved room must match in type as well.
-    require(data.at("room").dump() == room.dump(), "Journal identity, generated options or active locations differ from the room");
-    Progress saved{read_set(data.at("checked")), read_set(data.at("pending")), {}, std::move(data.at("local")), data.at("goal").get<bool>()};
-    const auto& items = data.at("items");
-    require(items.is_array() && items.size() <= max_history, "Invalid journal receipt history");
-    saved.items.reserve(items.size());
-    for (const auto& row : items) {
-        require(row.is_array() && row.size() == 4 && in_range(row[0], 1, max_id) && in_range(row[1], -max_id, max_id) &&
-                in_range(row[2], 0, 65535) && in_range(row[3], 0, 7), "Invalid journal receipt");
-        saved.items.push_back({row[0].get<Id>(), row[1].get<Id>(), row[2].get<int>(), row[3].get<int>()});
-    }
+    const Json data = parse_json(bytes);
+    Progress saved{data.at("checked").get<std::set<Id>>(), data.at("pending").get<std::set<Id>>(),
+                   data.at("items").get<std::vector<Receipt>>(), data.at("local"), data.at("goal").get<bool>()};
+    // Only this client's output for the same room reproduces itself: another identity, key, type or duplicate does not.
+    require(serialize(room, saved).dump() == data.dump(), "Journal format, identity, generated options or active locations differ from the room");
     return saved;
 }
 
@@ -205,19 +181,6 @@ bool committed_marker(std::FILE* lock) {
     return marker == '1';
 }
 
-std::optional<std::string> read_file(const fs::path& path) {
-    const auto status = fs::symlink_status(path);
-    if (status.type() == fs::file_type::not_found) return std::nullopt;
-    require(fs::is_regular_file(status), "Journal is not a regular file");
-    const auto size = fs::file_size(path);
-    require(size > 0 && size <= max_file_bytes, "Journal is empty or exceeds its size limit");
-    std::ifstream input(path, std::ios::binary);
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    require(input.read(bytes.data(), static_cast<std::streamsize>(size)) && input.peek() == std::char_traits<char>::eof() && !input.bad(),
-            "Cannot read the complete journal");
-    return bytes;
-}
-
 void write_file(const fs::path& target, const std::string& bytes) {
     require(bytes.size() <= max_file_bytes, "Journal exceeds its size limit");
     // An interrupted stage is never authoritative. The next save overwrites it.
@@ -254,7 +217,8 @@ struct Writer {
         Progress next{state.checked_ids, state.pending_ids, state.receipts, state.local, state.finished};
         check_progress(next, state);
         if (previous) check_transition(*previous, state);
-        require(read_file(journal) == bytes, "Journal changed outside this writer");
+        require(!fs::is_symlink(journal), "Journal is not a regular file");
+        require(read_file(journal, max_file_bytes) == bytes, "Journal changed outside this writer");
         auto text = serialize(room, next).dump();
         if (verify_writable || bytes != text) write_file(journal, text);
         // A missing journal in a previously committed profile must never replay one-shot items as new.
@@ -292,11 +256,10 @@ std::filesystem::path profile_directory(const Config& config, const World& state
     return fs::absolute(config.runtime_directory()).lexically_normal() / "profiles" / name;
 }
 
-ReceiptResult receive_items(World& state, std::size_t index, const std::vector<Receipt>& items, std::string& reason) {
-    reason.clear();
+bool receive_items(World& state, std::size_t index, const std::vector<Receipt>& items) {
     try {
         require(index <= max_history && items.size() <= max_history - index, "Oversized receipt history");
-        if (index > state.receipts.size()) return ReceiptResult::gap;
+        if (index > state.receipts.size()) return false;
         require(index != 0 || items.size() >= state.receipts.size(), "Full room history is shorter than earlier receipts");
         const auto overlap = std::min(items.size(), state.receipts.size() - index);
         require(std::equal(items.begin(), items.begin() + overlap, state.receipts.begin() + index),
@@ -305,18 +268,16 @@ ReceiptResult receive_items(World& state, std::size_t index, const std::vector<R
         count_receipts(state, counts, items, overlap, items.size());
         state.receipts.insert(state.receipts.end(), items.begin() + overlap, items.end());
         state.inventory.swap(counts);
-        return ReceiptResult::ok;
+        return true;
     } catch (const std::exception& e) {
-        reason = e.what();
-        return ReceiptResult::invalid;
+        throw std::runtime_error(std::string("Invalid item history: ") + e.what());
     }
 }
 
 void close_profile() { writer.reset(); }
 
-bool initialize_profile(const Config& config, World& state, std::size_t history_size, std::string& reason) {
+void initialize_profile(const Config& config, World& state, std::size_t history_size) {
     close_profile();
-    reason.clear();
     try {
         auto room = room_record(config, state);
         const auto directory = profile_directory(config, state);
@@ -324,7 +285,7 @@ bool initialize_profile(const Config& config, World& state, std::size_t history_
         ensure_directory(directory.parent_path());
         ensure_directory(directory);
         auto session = std::make_unique<Writer>(directory, std::move(room));
-        session->bytes = read_file(session->journal);
+        session->bytes = read_file(session->journal, max_file_bytes);
         state.inventory.clear();
         if (session->bytes) {
             const auto saved = deserialize(*session->bytes, session->room);
@@ -346,15 +307,12 @@ bool initialize_profile(const Config& config, World& state, std::size_t history_
         count_receipts(state, state.inventory, state.receipts, history_size, state.receipts.size());
         session->commit(state, true);
         writer = std::move(session);
-        return true;
     } catch (const std::exception& e) {
-        reason = e.what();
-        return false;
+        throw std::runtime_error(std::string("Cannot open AP profile: ") + e.what());
     }
 }
 
-bool persist_profile(const Config& config, const World& state, std::string& reason) {
-    reason.clear();
+void persist_profile(const Config& config, const World& state) {
     try {
         require(writer && writer->room.dump() == room_record(config, state).dump(),
                 "Snapshot does not belong to the authenticated writer on this thread");
@@ -362,16 +320,13 @@ bool persist_profile(const Config& config, const World& state, std::string& reas
         count_receipts(state, counts, state.receipts, 0, state.receipts.size());
         require(state.inventory == counts, "Inventory does not match indexed receipt history");
         writer->commit(state);
-        return true;
     } catch (const std::exception& e) {
-        reason = e.what();
-        return false;
+        throw std::runtime_error(std::string("Cannot save AP progress: ") + e.what());
     }
 }
 
 int World::option(std::string_view name) const {
-    const auto it = options.find(name);
-    return it == options.end() ? 0 : it->get<int>();
+    return options.value(name, 0);
 }
 
 int World::count(std::string_view name) const {

@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
-#include <utility>
 
 namespace ap {
 namespace {
@@ -280,7 +279,7 @@ bool missions(const World& w, std::set<Id>& star_ids, std::string& reason) {
 bool active_locations(const World& w, const std::set<Id>& stars, std::string& reason) {
     std::set<Id> ids;
     for (const auto& [name, id] : w.locations) ids.insert(id);
-    if (w.active_ids.empty() || !std::includes(ids.begin(), ids.end(), w.active_ids.begin(), w.active_ids.end())) {
+    if (w.active_ids.empty() || !subset(w.active_ids, ids)) {
         return refuse(reason, "active location IDs are empty or absent from the location catalog");
     }
 

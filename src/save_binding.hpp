@@ -14,7 +14,7 @@ bool run_profile_menu(int mode, bool save_loaded, std::string& reason);
 // The game thread accepted Start AP or loaded a complete AP player record.
 bool profile_claimed();
 
-// Prepare all eight slot paths before the worker publishes world.ready.
+// Prepare the profile's save directory before the worker publishes world.ready.
 bool prepare_save_binding(const std::filesystem::path& profile, std::string& reason);
 
 // The game thread selected AP play or opened the authenticated profile's Load Game screen.

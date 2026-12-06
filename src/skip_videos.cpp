@@ -165,18 +165,9 @@ void save_cache(const Sheet& data, const std::filesystem::path& path) {
     for (size_t i = 0; i < data.tabs.size(); ++i) blob["videos"][tiers[i]] = data.tabs[i];
     const auto bytes = blob.dump(-1, ' ', false, Json::error_handler_t::replace);
     if (bytes.size() > max_cache_bytes) throw std::runtime_error("Video cache exceeds its size limit");
-    auto temp = path;
-    temp += ".tmp";
-    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) throw std::runtime_error("Cannot create the video cache");
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    file.close();
-    std::error_code error;
-    if (file) std::filesystem::rename(temp, path, error);
-    if (!file || error) {
-        std::filesystem::remove(temp, error);
-        throw std::runtime_error("Cannot replace the video cache");
-    }
+    if (!file.flush()) throw std::runtime_error("Cannot write the video cache");
 }
 
 void download(bool manual, std::filesystem::path path) {
@@ -259,12 +250,8 @@ void load_cache(const std::filesystem::path& directory) {
     const auto path = directory / "skip_videos.json";
     std::shared_ptr<Sheet> saved;
     try {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        auto size = file.tellg();
-        if (size > 0 && size <= static_cast<std::streamoff>(max_cache_bytes)) {
-            std::string bytes(static_cast<size_t>(size), '\0');
-            if (!file.seekg(0).read(bytes.data(), size)) throw std::runtime_error("Incomplete cache");
-            const auto blob = parse_json(bytes);
+        if (const auto bytes = read_file(path, max_cache_bytes)) {
+            const auto blob = parse_json(*bytes);
             auto data = std::make_shared<Sheet>();
             const double stamp = blob.at("fetched_at").get<double>();
             if (stamp > 0 && stamp <= static_cast<double>(std::time(nullptr))) data->fetched = static_cast<std::time_t>(stamp);

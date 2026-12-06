@@ -4,10 +4,14 @@
 
 #include <algorithm>
 #include <charconv>
-#include <fstream>
 
 namespace ap {
 namespace {
+std::optional<Config> fail(IniStatus& status, std::string error) {
+    status.error = std::move(error);
+    return {};
+}
+
 std::optional<Config> parse_ini(std::string_view text, const std::filesystem::path& directory, IniStatus& status) {
     if (text.substr(0, 3) == "\xef\xbb\xbf") text.remove_prefix(3);
     std::string section;
@@ -80,19 +84,12 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
         return {};
     }
     if (!status.error.empty()) return {};
-    if (config.player.empty()) {
-        status.error = "Set Slot in [Archipelago] to your player name.";
-        return {};
-    }
-    if (server.empty()) {
-        status.error = "Set Server in [Archipelago] to your room address.";
-        return {};
-    }
+    if (config.player.empty()) return fail(status, "Set Slot in [Archipelago] to your player name.");
+    if (server.empty()) return fail(status, "Set Server in [Archipelago] to your room address.");
     try {
         config.endpoint = net::endpoint(server);
     } catch (const std::invalid_argument& e) {
-        status.error = e.what();
-        return {};
+        return fail(status, e.what());
     }
     return config;
 }
@@ -100,33 +97,17 @@ std::optional<Config> parse_ini(std::string_view text, const std::filesystem::pa
 
 std::optional<Config> load_config(const std::filesystem::path& ini, IniStatus& status) {
     status = {};
-    std::ifstream input(ini, std::ios::binary | std::ios::ate);
-    if (!input) {
-        std::error_code ec;
-        if (std::filesystem::exists(ini, ec) || ec) status.error = "Could not open ToyStory2AP.ini.";
-        return {};
+    std::optional<std::string> bytes;
+    try {
+        bytes = read_file(ini, 1024 * 1024);
+    } catch (const std::exception& e) {
+        return fail(status, e.what());
     }
-    const std::streamoff size = input.tellg();
-    if (size < 0) {
-        status.error = "Could not measure ToyStory2AP.ini.";
-        return {};
-    }
-    if (size > 1024 * 1024) {
-        status.error = "ToyStory2AP.ini exceeds 1 MiB.";
-        return {};
-    }
-    if (size == 0) return {};
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    input.seekg(0);
-    if (!input.read(bytes.data(), size) || input.peek() != std::char_traits<char>::eof() || input.bad()) {
-        status.error = "Could not read ToyStory2AP.ini.";
-        return {};
-    }
-    auto config = parse_ini(bytes, ini.parent_path(), status);
-    if (bytes.find('\0') != bytes.npos ||
-        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0)) {
-        status.error = "Save ToyStory2AP.ini as UTF-8 without NUL characters.";
-        return {};
+    if (!bytes || bytes->empty()) return {};
+    auto config = parse_ini(*bytes, ini.parent_path(), status);
+    if (bytes->find('\0') != bytes->npos ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes->data(), static_cast<int>(bytes->size()), nullptr, 0)) {
+        return fail(status, "Save ToyStory2AP.ini as UTF-8 without NUL characters.");
     }
     return config;
 }

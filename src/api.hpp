@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -34,6 +37,19 @@ inline Json parse_json(std::string_view text) {
         if (depth > 32 || ++nodes > 800000) throw std::runtime_error("JSON is nested too deeply or too large");
         return true;
     });
+}
+
+// The bytes of a file of at most limit bytes, or nothing if it does not exist. Throws if it cannot be read in full.
+inline std::optional<std::string> read_file(const std::filesystem::path& path, std::size_t limit) {
+    if (!std::filesystem::exists(path)) return std::nullopt;
+    const auto size = std::filesystem::file_size(path);
+    if (size > limit) throw std::runtime_error("The file exceeds its size limit");
+    std::ifstream input(path, std::ios::binary);
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) || input.peek() != std::char_traits<char>::eof()) {
+        throw std::runtime_error("Cannot read the complete file");
+    }
+    return bytes;
 }
 
 struct Config {
@@ -104,6 +120,12 @@ void log(std::string_view message);
 inline bool refuse(std::string& reason, std::string message) {
     reason = std::move(message);
     return false;
+}
+inline void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+inline bool subset(const std::set<Id>& small, const std::set<Id>& large) {
+    return std::includes(large.begin(), large.end(), small.begin(), small.end());
 }
 void run_network(const Config& config);
 enum class ConnectionMode { off, keep_online, retry };

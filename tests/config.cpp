@@ -115,7 +115,7 @@ void check_client_options(const std::filesystem::path& path) {
     expect(!read(std::string("\xff\xfe[\0A\0", 6)) && !status.enabled && status.error.find("UTF-8") != status.error.npos,
            "undecodable INI without opt-in must be log-only");
 
-    expect(!read(room + std::string(1024 * 1024, ';')) && !status.enabled && status.error.find("1 MiB") != status.error.npos,
+    expect(!read(room + std::string(1024 * 1024, ';')) && !status.enabled && status.error.find("size limit") != status.error.npos,
            "oversized INI must be log-only");
 
     const auto locked = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

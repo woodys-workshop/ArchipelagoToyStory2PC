@@ -191,17 +191,16 @@ void received_stars() {
     w.options["mission_required"] = {{"race", 1}, {"hamm", 1}, {"missing_toys", 1}, {"potato_head", 1}};
     w.checked_ids = {100, 200}; // Two races, with three other categories still open.
     w.items["Mission Star"] = 90;
-    std::string reason;
     std::vector<Receipt> history = {{90, 100, w.slot, 1}, {90, 200, w.slot, 1}};
-    assert(receive_items(w, 0, history, reason) == ReceiptResult::ok);
+    assert(receive_items(w, 0, history));
     assert(MissionProgress(w).missing_stars == 3);
     history.push_back({90, -1, 0, 1}); // Console send.
     history.push_back({90, 120, 2, 1}); // Another slot's location.
-    assert(receive_items(w, 0, history, reason) == ReceiptResult::ok);
+    assert(receive_items(w, 0, history));
     const MissionProgress progress(w);
     assert(progress.completed == 2 && progress.extra_stars == 2 && progress.missing_stars == 1);
     history.push_back({90, -2, 0, 1}); // Server item.
-    assert(receive_items(w, 0, history, reason) == ReceiptResult::ok);
+    assert(receive_items(w, 0, history));
     assert(MissionProgress(w).missing_stars == 0 && w.checked_ids.size() == 2 && w.pending_ids.empty());
     w.options["mission_required"] = {{"combined", 5}};
     assert(MissionProgress(w).missing_stars == 0);

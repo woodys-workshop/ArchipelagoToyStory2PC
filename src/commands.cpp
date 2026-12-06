@@ -221,9 +221,7 @@ std::string rex_hint(World& state, std::string_view target) {
     std::string level(level_name(file));
     if (!state.online) return "The room is offline. Try again after the client reconnects.";
     int spot = state.options.at("rex_spots").at(level).get<int>();
-    auto& hints = state.local["rex_hints"];
-    if (!hints.is_object()) hints = Json::object();
-    hints[level] = spot;
+    state.local["rex_hints"][level] = spot;
     return level + ": Rex is in " + rex_spot_area(level, spot) + " (hiding spot " + std::to_string(spot) + ").";
 }
 

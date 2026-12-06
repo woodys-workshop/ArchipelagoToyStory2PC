@@ -54,31 +54,27 @@ void put(const fs::path& path, std::string_view value) {
     expect(file.good(), "writing test input");
 }
 
-void open(const Config& config, World& w, std::size_t history_size = 0) {
-    std::string reason = "previous error";
-    if (!initialize_profile(config, w, history_size, reason)) throw std::runtime_error("open: " + reason);
-    expect(reason.empty(), "open left an old error");
-}
-
-void save(const Config& config, const World& w) {
-    std::string reason;
-    if (!persist_profile(config, w, reason)) throw std::runtime_error("save: " + reason);
+template<class Call> bool throws(Call call) {
+    try { call(); }
+    catch (const std::exception&) { return true; }
+    return false;
 }
 
 void refused(const Config& config, World w) {
-    std::string reason;
     const auto before = commits;
-    expect(!initialize_profile(config, w, w.receipts.size(), reason) && !reason.empty() && before == commits, "expected profile refusal");
-    expect(!persist_profile(config, w, reason), "failed initialization left a writable profile");
+    expect(throws([&] { initialize_profile(config, w, w.receipts.size()); }) && before == commits, "expected profile refusal");
+    expect(throws([&] { persist_profile(config, w); }), "failed initialization left a writable profile");
 }
 
 void receipts() {
     World w = authenticated();
     w.receipts.clear();
-    std::string reason;
+    enum class ReceiptResult { ok, gap, invalid };
     auto packet = [&](std::size_t index, std::vector<Receipt> batch, ReceiptResult expected) {
-        expect(receive_items(w, index, batch, reason) == expected, "unexpected receipt result: " + reason);
-        expect((expected == ReceiptResult::invalid) != reason.empty(), "missing receipt result detail");
+        auto result = ReceiptResult::invalid;
+        try { result = receive_items(w, index, batch) ? ReceiptResult::ok : ReceiptResult::gap; }
+        catch (const std::exception&) {}
+        expect(result == expected, "unexpected receipt result");
     };
     packet(0, {starting, gift}, ReceiptResult::ok);
     packet(1, {gift, gift}, ReceiptResult::ok);
@@ -154,19 +150,18 @@ void profile_effects(const Config& config) {
     const auto history_size = login.receipts.size();
     login.receipts.insert(login.receipts.end(), {gift, trap}); // Arrived between Connected and Retrieved.
     auto title = login;
-    open(config, title, history_size);
+    initialize_profile(config, title, history_size);
     const auto journal = profile_directory(config, title) / "journal.json";
     const auto effects = Json::parse(contents(journal)).at("local").at("move_effects");
     expect(effects.size() == 15, "first login omitted effect counters");
     expect(title.count("1 Life") == 2 && effects.at("1 Life") == 1 && title.count("Freeze Buzz Trap") == 2 &&
            effects.at("Freeze Buzz Trap") == 1, "fresh profile spent the wrong login receipts");
 
-    std::string reason;
-    expect(receive_items(title, title.receipts.size(), {gift}, reason) == ReceiptResult::ok, reason);
-    save(config, title);
+    expect(receive_items(title, title.receipts.size(), {gift}), "title receipt refused");
+    persist_profile(config, title);
     login.receipts.push_back(gift); // Journaled on the title screen, still unspent.
     login.receipts.push_back(trap); // First seen in the room's history after reopening the game.
-    open(config, login, login.receipts.size());
+    initialize_profile(config, login, login.receipts.size());
     expect(login.count("Soul of Woody") == 1, "omitted soul counted in addition to its starting receipt");
     expect(login.count("1 Life") == 3 && login.count("Freeze Buzz Trap") == 3 && login.local.at("move_effects") == effects &&
            !login.local.contains("move_lives"), "reopening the profile spent the title gift or the trap received while closed");
@@ -175,9 +170,9 @@ void profile_effects(const Config& config) {
     empty.local["room_id"] = std::string(32, '4');
     empty.checked_ids = {race};
     empty.receipts.clear();
-    open(config, empty);
-    expect(receive_items(empty, 0, {gift}, reason) == ReceiptResult::ok, reason);
-    save(config, empty);
+    initialize_profile(config, empty, 0);
+    expect(receive_items(empty, 0, {gift}), "first live receipt refused");
+    persist_profile(config, empty);
     expect(empty.count("1 Life") == 1 && committed_local.at("move_effects").at("1 Life") == 0,
            "a first live receipt at index zero was treated as history");
 }
@@ -204,11 +199,10 @@ void exercise(Config config) {
     }
     w.inventory["Pizza Planet Token"] = 99;
     // Run the initial authentication on a short-lived writer so reopening reads a released, marked lock file.
-    std::string initial_error;
     bool created = false;
-    std::thread first_writer([&] { created = initialize_profile(config, w, 0, initial_error); });
+    std::thread first_writer([&] { created = !throws([&] { initialize_profile(config, w, 0); }); });
     first_writer.join();
-    expect(created, initial_error);
+    expect(created, "first profile authentication failed");
     expect(w.count("Pizza Planet Token") == 0 && w.count("1 Life") == 1 && w.pending_ids.empty() && !w.finished,
            "fresh profile imported save data or inventory");
     const auto effects = Json::parse(contents(journal)).at("local").at("move_effects");
@@ -219,13 +213,12 @@ void exercise(Config config) {
     fs::create_directory(slot.parent_path());
     put(slot, "native slot 1");
     w = authenticated();
-    open(config, w);
+    initialize_profile(config, w, 0);
     auto last = contents(journal);
     bool blocked = false;
     std::thread other([&] {
         World second = authenticated();
-        std::string reason;
-        blocked = !persist_profile(config, second, reason) && !initialize_profile(config, second, 0, reason);
+        blocked = throws([&] { persist_profile(config, second); }) && throws([&] { initialize_profile(config, second, 0); });
     });
     other.join();
     expect(blocked && contents(journal) == last, "overlapping writer accepted");
@@ -238,7 +231,7 @@ void exercise(Config config) {
     w.local["move_effects"]["1 Life"] = 1;
     w.local["shortcuts"] = 16383;
     w.local["sample_mechanic"] = {{"visited", {1, 3}}, {"consumed", true}};
-    save(config, w);
+    persist_profile(config, w);
     expect(committed_local == w.local, "missing durable claim notification");
     last = contents(journal);
     for (int invalid = 0; invalid < 8; ++invalid) {
@@ -251,9 +244,8 @@ void exercise(Config config) {
         if (invalid == 5) stale.local["coins"]["0:-1"] = 1;
         if (invalid == 6) stale.local["room_id"] = std::string(32, 'f');
         if (invalid == 7) stale.inventory["1 Life"] = 2;
-        std::string reason;
         const auto before = commits;
-        expect(!persist_profile(config, stale, reason) && !reason.empty() && commits == before && contents(journal) == last,
+        expect(throws([&] { persist_profile(config, stale); }) && commits == before && contents(journal) == last,
                "invalid snapshot replaced the journal or confirmed a one-shot");
     }
 
@@ -263,7 +255,7 @@ void exercise(Config config) {
     World replay = authenticated();
     replay.checked_ids = {race};
     replay.receipts.push_back(gift);
-    open(config, replay);
+    initialize_profile(config, replay, 0);
     expect(replay.pending_ids == std::set<Id>{hidden} && replay.checked_ids == std::set<Id>{race} && replay.finished,
            "reopen did not reconcile pending IDs and goal");
     expect(replay.local == w.local && replay.count("1 Life") == 2 && replay.outgoing.empty(), "reopen changed local progress or counts");
@@ -346,26 +338,25 @@ void exercise(Config config) {
     const auto first_directory = profile_directory(config, restarted);
     fs::create_directory(first_directory);
     put(first_directory / "journal.tmp", "torn first write");
-    open(config, restarted);
+    initialize_profile(config, restarted, 0);
     expect(restarted.pending_ids.empty() && !fs::exists(first_directory / "journal.tmp"), "unfinished first write blocked the profile");
     put(journal, last);
     fs::create_directory(stage);
     refused(config, valid); // The login write runs even when the journal is already current.
     fs::remove(stage);
     auto recovered = valid;
-    open(config, recovered);
+    initialize_profile(config, recovered, 0);
     put(journal, "manually changed while running");
-    std::string reason;
-    expect(!persist_profile(config, recovered, reason) && contents(journal) == "manually changed while running", "overwrote external changes");
+    expect(throws([&] { persist_profile(config, recovered); }) && contents(journal) == "manually changed while running", "overwrote external changes");
     put(journal, last);
     Config moved = config;
     moved.endpoint = {"ws://example.test:50000/", false};
     auto same_room = valid;
-    open(moved, same_room);
+    initialize_profile(moved, same_room, 0);
     expect(same_room.pending_ids == std::set<Id>{hidden} && same_room.finished, "a changed room address lost the profile");
     auto independent = authenticated();
     independent.local["room_id"] = std::string(32, '3');
-    open(config, independent);
+    initialize_profile(config, independent, 0);
     expect(independent.pending_ids.empty() && !independent.finished && !independent.local.contains("coins"), "mixed independent rooms");
     expect(contents(unrelated) == "belongs to another mod", "touched a journal outside the AP runtime directory");
     expect(contents(slot) == "native slot 1", "changed the profile's native save");

@@ -31,10 +31,6 @@ std::condition_variable connection_changed;
 std::shared_ptr<net::ConnectionPermission> connection_permission;
 bool retry_allowed;
 
-void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
-}
-
 std::string hex(const BYTE* data, size_t size) {
     constexpr char digits[] = "0123456789abcdef";
     std::string result;
@@ -77,10 +73,6 @@ const Json& array(const Json& value, size_t limit) {
     return value;
 }
 
-bool contains(const std::set<Id>& superset, const std::set<Id>& subset) {
-    return std::includes(superset.begin(), superset.end(), subset.begin(), subset.end());
-}
-
 Json set_value(const std::string& key, Json initial, const char* op, Json value, bool reply = false) {
     return {{"cmd", "Set"}, {"key", key}, {"default", std::move(initial)}, {"want_reply", reply},
             {"operations", Json::array({{{"operation", op}, {"value", std::move(value)}}})}};
@@ -107,11 +99,6 @@ void load_catalog(World& state, const Json& pkg) {
     state.locations = locations.get<Names>();
 }
 
-void save(const Config& config, const World& state) {
-    std::string reason;
-    if (!persist_profile(config, state, reason)) throw std::runtime_error("Cannot save AP progress: " + reason);
-}
-
 // Only the network worker writes the journal. It sends checks, goal and room storage from the last saved progress.
 void checkpoint(const Config& config) {
     World copy;
@@ -123,7 +110,7 @@ void checkpoint(const Config& config) {
             saved.items.size() == world.receipts.size() && saved.goal == world.finished) return;
         copy = world;
     }
-    save(config, copy);
+    persist_profile(config, copy);
 }
 
 // Login: RoomInfo, GetDataPackage, DataPackage, Connect, Connected, SetNotify and Get, Retrieved (SetReply for a new marker), activate().
@@ -309,10 +296,7 @@ struct Room {
     }
 
     void apply_items(World& target, size_t index, const std::vector<Receipt>& batch) {
-        std::string reason;
-        const auto result = receive_items(target, index, batch, reason);
-        if (result == ReceiptResult::invalid) throw std::runtime_error("Invalid item history: " + reason);
-        if (result == ReceiptResult::gap || (index != 0 && sync_size.value_or(0))) {
+        if (!receive_items(target, index, batch) || (index != 0 && sync_size.value_or(0))) {
             if (!sync_size) log("Item history has a gap; requested a full Sync.");
             request_sync(index + batch.size());
         } else if (index == 0 && sync_size && batch.size() >= *sync_size) *sync_size = 0;
@@ -345,7 +329,7 @@ struct Room {
         for (size_t i = previous; i < next.receipts.size(); ++i) {
             if (next.receipts[i].location > 0) request_names(next.receipts[i].player);
         }
-        save(config, next); // Publish only the receipts; game frames can change local progress during the write.
+        persist_profile(config, next); // Publish only the receipts; game frames can change local progress during the write.
         std::lock_guard lock(world_mutex);
         world.inventory = std::move(next.inventory);
         world.receipts = std::move(next.receipts);
@@ -379,7 +363,7 @@ struct Room {
         if (p.contains("players")) read_players(p.at("players"));
         if (p.contains("checked_locations")) {
             const auto checked = location_set(p.at("checked_locations"));
-            require(contains(staged.active_ids, checked), "Server acknowledged an inactive location");
+            require(subset(checked, staged.active_ids), "Server acknowledged an inactive location");
             if (!live) acknowledge(staged, checked);
             else {
                 std::lock_guard lock(world_mutex);
@@ -390,11 +374,6 @@ struct Room {
 
     void observe_feed(World& target, int mode, bool queried_choice) const {
         auto& local = target.local;
-        if (local.contains("pending_feed_mode") && !local.contains("pending_feed_base")) {
-            // A legacy pending choice may have been sent against the last journaled room value.
-            const auto previous = local.value("feed_mode", Json());
-            local["pending_feed_base"] = in_range(previous, 0, 3) ? previous.get<int>() : -1;
-        }
         if (mode < 0) return;
         local["feed_mode"] = mode;
         const auto base = local.find("pending_feed_base");
@@ -428,16 +407,13 @@ struct Room {
             snapshot = world;
         }
         // Commit the observed baseline before Set, and retire an acknowledged intent before handling another packet.
-        save(config, snapshot);
+        persist_profile(config, snapshot);
         if (sent_feed >= 0) send(set_value(feed_key, 3, "replace", sent_feed, true));
     }
 
     void merge_storage(World& target) const {
         if (!coins_key.empty()) target.local["coins"].update(remote_coins);
-        if (!shortcuts_key.empty()) {
-            auto& mask = target.local["shortcuts"];
-            mask = (mask.is_null() ? 0 : number(mask, 0, all_shortcuts)) | remote_shortcuts;
-        }
+        if (!shortcuts_key.empty()) target.local["shortcuts"] = target.local.value("shortcuts", 0) | remote_shortcuts;
         if (!rex_hints.empty()) target.local["rex_hints"].update(rex_hints);
         if (!live) observe_feed(target, login_feed, false);
         target.finished |= remote_goal;
@@ -556,11 +532,11 @@ struct Room {
                 const auto& item = next.receipts[i];
                 if (item.player == next.slot && checked_on_connect.count(item.location)) played = i + 1;
             }
-            if (!initialize_profile(config, next, played, reason)) throw std::runtime_error("Cannot open AP profile: " + reason);
+            initialize_profile(config, next, played);
             try {
                 permission.check();
                 merge_storage(next);
-                save(config, next);
+                persist_profile(config, next);
                 if (!prepare_save_binding(profile_directory(config, next), reason)) throw std::runtime_error("Cannot bind AP saves: " + reason);
                 std::lock_guard lock(world_mutex);
                 permission.check();
@@ -574,14 +550,14 @@ struct Room {
             require(next.local.at("room_id") == marker, "Room identity marker changed; pending checks belong to the previous room");
             require(next.seed == staged.seed && next.team == staged.team && next.slot == staged.slot &&
                     next.options.dump() == staged.options.dump() && next.active_ids == staged.active_ids, "Room, profile or generated slot changed on reconnect");
-            require(contains(staged.checked_ids, next.checked_ids) && staged.receipts.size() >= next.receipts.size() &&
+            require(subset(next.checked_ids, staged.checked_ids) && staged.receipts.size() >= next.receipts.size() &&
                     std::equal(next.receipts.begin(), next.receipts.end(), staged.receipts.begin()),
                     "Server lost acknowledged checks or item history; refusing to replay progress");
             acknowledge(next, staged.checked_ids);
             next.receipts = staged.receipts;
             next.inventory = staged.inventory;
             merge_storage(next);
-            save(config, next);
+            persist_profile(config, next);
             // Keep the existing profile consistent with its journal even if this visit was canceled during the write.
             std::lock_guard lock(world_mutex);
             acknowledge(world, staged.checked_ids);
@@ -820,6 +796,21 @@ struct Room {
         send(std::move(p));
     }
 
+    // Send the entries of a journaled object that the room lacks, each at most every five seconds.
+    void send_missing(const std::string& key, const Json& journaled, const Json& remote,
+                      std::map<std::string, Clock::time_point>& retry, Clock::time_point now) {
+        Json updates = Json::object();
+        for (const auto& [name, value] : journaled.items()) {
+            if (remote.contains(name)) continue;
+            auto& next_send = retry[name];
+            if (now >= next_send) {
+                updates[name] = value;
+                next_send = now + 5s;
+            }
+        }
+        if (!updates.empty()) send(set_value(key, Json::object(), "update", std::move(updates)));
+    }
+
     void tick() {
         auto now = Clock::now();
         flush_messages();
@@ -853,18 +844,7 @@ struct Room {
             goal_retry = Clock::now() + 5s;
         }
         const auto& local = saved.local;
-        if (!coins_key.empty() && local.contains("coins")) {
-            Json updates = Json::object();
-            for (const auto& [key, value] : local.at("coins").items()) {
-                if (remote_coins.contains(key)) continue;
-                auto& next_send = coin_retry[key];
-                if (now >= next_send) {
-                    updates[key] = value;
-                    next_send = now + 5s;
-                }
-            }
-            if (!updates.empty()) send(set_value(coins_key, Json::object(), "update", std::move(updates)));
-        }
+        if (!coins_key.empty() && local.contains("coins")) send_missing(coins_key, local.at("coins"), remote_coins, coin_retry, now);
         if (!shortcuts_key.empty()) {
             const int mask = local.value("shortcuts", 0);
             const int missing = mask & ~remote_shortcuts;
@@ -874,18 +854,7 @@ struct Room {
                 shortcut_retry = Clock::now() + 5s;
             }
         }
-        if (!rex_hints_key.empty() && local.contains("rex_hints")) {
-            Json updates = Json::object();
-            for (const auto& [level, spot] : staged.options.at("rex_spots").items()) {
-                if (!local.at("rex_hints").contains(level) || rex_hints.contains(level)) continue;
-                auto& next_send = rex_retry[level];
-                if (now >= next_send) {
-                    updates[level] = spot;
-                    next_send = now + 5s;
-                }
-            }
-            if (!updates.empty()) send(set_value(rex_hints_key, Json::object(), "update", std::move(updates)));
-        }
+        if (!rex_hints_key.empty() && local.contains("rex_hints")) send_missing(rex_hints_key, local.at("rex_hints"), rex_hints, rex_retry, now);
         std::vector<Json> queued;
         {
             std::lock_guard lock(world_mutex);

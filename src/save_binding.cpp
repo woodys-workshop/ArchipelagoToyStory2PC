@@ -24,7 +24,7 @@ void (__cdecl *native_tint)(int, int, int, int);
 int (__cdecl *native_sound)(int, int, int, int);
 int (__cdecl *native_menu)(int);
 bool read_record, browsing_without_progress;
-std::array<std::string, 8> slot_paths; // Immutable once the room worker publishes world.ready.
+std::string save_directory; // Ends with a separator. Immutable once the room worker publishes world.ready.
 
 // With the four cdecl arguments pushed, both callers keep the page at ESP+0x24.
 #define NATIVE_MENU_PAGE static_cast<int*>(_AddressOfReturnAddress())[10]
@@ -78,7 +78,7 @@ GameFile* __cdecl open_slot(const char* filename, const char* mode) {
     }
     const bool reading = std::strcmp(mode, "rb") == 0;
     if (!reading && (!can_write_slot() || std::strcmp(mode, "wb") != 0)) return nullptr;
-    const auto& path = slot_paths[name[5] - '1'];
+    const auto path = save_directory + filename;
     if (reading) {
         std::error_code error;
         if ((std::filesystem::exists(path, error) && !valid_slot(path)) || error) {
@@ -164,16 +164,11 @@ bool run_profile_menu(int mode, bool save_loaded, std::string& reason) {
 
 bool prepare_save_binding(const std::filesystem::path& profile, std::string& reason) {
     try {
-        const auto directory = profile / "saves";
+        const auto directory = profile / "saves" / "";
         std::filesystem::create_directories(directory);
-        decltype(slot_paths) paths;
-        for (std::size_t i = 0; i < paths.size(); ++i) {
-            auto path = directory / ("Toy20" + std::to_string(i + 1) + ".sav");
-            auto narrow = path.string();
-            if (narrow.size() >= 260 || std::filesystem::path(narrow) != path) return refuse(reason, "The profile save path exceeds the game's ANSI path limits");
-            paths[i] = std::move(narrow);
-        }
-        slot_paths.swap(paths);
+        auto narrow = directory.string();
+        if (narrow.size() + sizeof("Toy201.sav") > 260 || std::filesystem::path(narrow) != directory) return refuse(reason, "The profile save path exceeds the game's ANSI path limits");
+        save_directory = std::move(narrow);
     } catch (const std::exception& e) {
         return refuse(reason, std::string("Cannot prepare native save directory: ") + e.what());
     }

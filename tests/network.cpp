@@ -35,10 +35,9 @@ size_t refused = 0;
 std::string last_log;
 std::function<void(std::string_view)> on_log;
 std::function<void(const World&)> journal_written;
-bool persist_profile(const Config& config, const World& state, std::string& reason) {
-    if (!ap::persist_profile(config, state, reason)) return false;
+void persist_profile(const Config& config, const World& state) {
+    ap::persist_profile(config, state);
     if (journal_written) journal_written(state);
-    return true;
 }
 void log(std::string_view line) {
     last_log = line;
@@ -568,11 +567,7 @@ void preference_recovery(Room& previous, const std::function<void(Room&, Json)>&
         expect_write(room, 0, 3);
     });
     cold(0, [&](Room& room) { expect_write(room, 0, 3); }); // The attempted write never arrived.
-    cold(3, [&](Room& room) {
-        settled(room, 3); // The retried write arrived but its reply did not.
-        world.local["pending_feed_mode"] = 1; // Legacy journal: only the cached room value and pending choice exist.
-        checkpoint(config);
-    });
+    cold(3, [&](Room& room) { settled(room, 3); }); // The retried write arrived but its reply did not.
     cold(2, [&](Room& room) {
         settled(room, 2);
         disconnected();
@@ -583,9 +578,8 @@ void preference_recovery(Room& previous, const std::function<void(Room&, Json)>&
         expect_write(room, 1, 0); // The offline selection was never sent and still applies.
         ack(room, 0);
         settled(room, 0);
-        world.local.erase("feed_mode"); // Legacy pending choice made before the room ever stored a mode.
-        world.local["pending_feed_mode"] = 2;
-        checkpoint(config);
+        disconnected();
+        choose(2); // Chosen while the room is unreachable.
     });
     cold(nullptr, [&](Room& room) {
         expect_write(room, nullptr, 2);

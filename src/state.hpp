@@ -12,12 +12,12 @@ bool valid_coin_wallet(const Json& coins);
 std::filesystem::path profile_directory(const Config& config, const World& state);
 
 // Open and lock the authenticated profile. A fresh journal spends one-shots in the given prefix; a restored one keeps its claims.
-bool initialize_profile(const Config& config, World& state, std::size_t history_size, std::string& reason);
+void initialize_profile(const Config& config, World& state, std::size_t history_size);
 void close_profile();
 
 // Save ordered snapshots on that worker, including while offline, before sending their checks or goal.
 // Drop pending IDs only on a room acknowledgement. A failure must stop gameplay and sends.
-bool persist_profile(const Config& config, const World& state, std::string& reason);
+void persist_profile(const Config& config, const World& state);
 
 struct Progress {
     std::set<Id> checked, pending;
@@ -28,8 +28,6 @@ struct Progress {
 // The last snapshot this worker saved, which is what the journal file holds. Valid on its thread once the profile is open.
 const Progress& committed_progress();
 
-enum class ReceiptResult { ok, gap, invalid };
-// On a gap, request a full Sync. An index-zero batch is the entire server history.
-ReceiptResult receive_items(World& state, std::size_t index, const std::vector<Receipt>& items,
-                            std::string& reason);
+// False on a gap: request a full Sync. Throws on an invalid batch. An index-zero batch is the entire server history.
+bool receive_items(World& state, std::size_t index, const std::vector<Receipt>& items);
 }

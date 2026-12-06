@@ -44,8 +44,7 @@ void room(Json options) {
 void receive(std::initializer_list<Id> ids) {
     std::vector<Receipt> items;
     for (Id id : ids) items.push_back({id, -1, 0, 0});
-    std::string reason;
-    assert(receive_items(world, world.receipts.size(), items, reason) == ReceiptResult::ok);
+    assert(receive_items(world, world.receipts.size(), items));
 }
 
 void capture_status(const char* text, int y, int x, std::uint8_t red, std::uint8_t green, std::uint8_t blue, int arg) {
