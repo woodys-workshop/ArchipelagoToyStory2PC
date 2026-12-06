@@ -45,7 +45,7 @@ void configure_commands(const Config&) { std::abort(); }
 void enable_hints_menu(bool) { std::abort(); }
 void run_network(const Config&) { std::abort(); }
 bool initialize_game(Game&, std::string&) { std::abort(); }
-bool install_frames(Game&, std::string&) { std::abort(); }
+bool install_frames(Game&, std::string&, unsigned) { std::abort(); }
 }
 
 static LONG find_text(HWND edit, const wchar_t* text) {

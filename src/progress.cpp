@@ -212,14 +212,8 @@ void display_card(int card, int& native_token_counter) {
 
 // Nullsub6 runs at the end of each selector iteration with no arguments pushed.
 // The caller keeps the one-based card at esp+0x14 and its live token counter at esp+0x44.
-#ifdef _MSC_VER
-static_assert(sizeof(void*) == 4);
-__declspec(noinline) void end_of_card() {
+void end_of_card() {
     auto* stack = static_cast<std::uint8_t*>(_AddressOfReturnAddress()) + sizeof(void*);
-#else // Host tests compile this branch and never call it.
-__attribute__((noinline)) void end_of_card() {
-    auto* stack = static_cast<std::uint8_t*>(__builtin_frame_address(0)) + 2 * sizeof(void*);
-#endif
     native_end_of_card();
     display_card(*reinterpret_cast<const int*>(stack + 0x14), *reinterpret_cast<int*>(stack + 0x44));
 }

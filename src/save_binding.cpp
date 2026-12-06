@@ -27,9 +27,7 @@ bool read_record, browsing_without_progress;
 std::array<std::string, 8> slot_paths; // Immutable once the room worker publishes world.ready.
 
 // With the four cdecl arguments pushed, both callers keep the page at ESP+0x24.
-#ifndef NATIVE_MENU_PAGE
 #define NATIVE_MENU_PAGE static_cast<int*>(_AddressOfReturnAddress())[10]
-#endif
 
 bool can_write_slot() {
     return profile_claimed() && !browsing_without_progress;

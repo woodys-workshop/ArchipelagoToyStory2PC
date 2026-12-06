@@ -31,8 +31,6 @@ class SymbolRefreshTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / "decomp"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
-        self.sha = hashlib.sha256(b"us").hexdigest()
-        self.project = f"targets:\n  TOY2:\n    hash:\n      sha256: {self.sha}\n"
         self.pin = self.commit("baseline", SOURCE)
         for directory in ("src", "tests", "tools"):
             (self.root / directory).mkdir()
@@ -41,17 +39,15 @@ class SymbolRefreshTests(unittest.TestCase):
         self.validator = self.root / "tests/soul_regions.py"
         self.validator.write_text("callee = sym['Game::Run']\n")
         (self.root / "tools/generate_regions.py").write_text('observed = "Game::g_count"\n')
-        rows = [(region, hashlib.sha256(region.encode()).hexdigest(), 100, [0x1000 + i, 0x2000 - i])
-                for i, region in enumerate(reversed(symbols.REGIONS))]
+        regions = [(region, hashlib.sha256(region.encode()).hexdigest()) for region in symbols.REGIONS]
+        rows = [("Game::Run", [0x1000 + i for i in range(13, -1, -1)]), ("Game::g_count", [0x2000 - i for i in range(13, -1, -1)])]
         self.table = self.root / symbols.TABLE
-        self.table.write_text(symbols.render(self.pin, 0x400000, ["Game::Run", "Game::g_count"], sorted(rows)))
+        self.table.write_text(symbols.render(self.pin, 0x400000, regions, rows))
 
-    def commit(self, branch, source, project=None):
+    def commit(self, branch, source):
         # Import independent snapshots without relying on the developer's Git identity or checkout.
-        files = {"src/Game.cpp": source, "reccmp-project.yml": self.project if project is None else project}
-        stream = f"commit refs/heads/{branch}\ncommitter Fixture <fixture@example.invalid> 1 +0000\ndata 4\ntest\n"
-        for path, text in files.items():
-            stream += f"M 100644 inline {path}\ndata {len(text.encode())}\n{text}\n"
+        stream = (f"commit refs/heads/{branch}\ncommitter Fixture <fixture@example.invalid> 1 +0000\ndata 4\ntest\n"
+                  f"M 100644 inline src/Game.cpp\ndata {len(source.encode())}\n{source}\n")
         subprocess.run(["git", "-C", self.repo, "fast-import", "--quiet"], input=stream.encode(), check=True)
         return subprocess.check_output(["git", "-C", self.repo, "rev-parse", branch], text=True).strip()
 
@@ -68,12 +64,11 @@ class SymbolRefreshTests(unittest.TestCase):
         self.assertEqual(renames, {"Game::g_count": "Game::Count"})
         self.assertIn('"Game::g_count"', self.asi.read_text())
         self.assertEqual(set(changes), {symbols.TABLE, Path("src/game.cpp"), Path("tools/generate_regions.py")})
-        originals = symbols.initializer(self.table.read_text(), "regions")
+        regions = symbols.initializer(self.table.read_text(), "regions")
+        run, count = symbols.initializer(self.table.read_text(), "symbols")
         self.apply(changes)
-        self.assertEqual(symbols.initializer(self.table.read_text(), "symbol_names"), ["Game::Count", "Game::Run"])
-        for before, after in zip(originals, symbols.initializer(self.table.read_text(), "regions"), strict=True):
-            self.assertEqual(before[:3], after[:3])
-            self.assertEqual(before[3][::-1], after[3])
+        self.assertEqual(symbols.initializer(self.table.read_text(), "regions"), regions)
+        self.assertEqual(symbols.initializer(self.table.read_text(), "symbols"), [["Game::Count", count[1]], run])
         self.assertFalse(symbols.refresh(self.repo, target, self.root)[0])
 
     def test_two_renames_cannot_change_protocol_command(self):
@@ -152,7 +147,7 @@ class SymbolRefreshTests(unittest.TestCase):
                 symbols.refresh(self.repo, self.commit(branch, source), self.root)
 
     def test_rejects_stale_us_column_and_unknown_unqualified_lookup(self):
-        self.table.write_text(self.table.read_text().replace("0x2000,", "0x2100,"))
+        self.table.write_text(self.table.read_text().replace("0x2000}", "0x2100}"))
         with self.assertRaisesRegex(ValueError, "does not match"):
             symbols.refresh(self.repo, self.pin, self.root)
         with self.assertRaisesRegex(ValueError, "unresolved.*NullTypo"):

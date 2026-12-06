@@ -26,7 +26,6 @@ def u32(data, at):
 class Original:
     def __init__(self, raw, region, us, table, ported_addresses=None):
         self.region = region
-        self.size = len(raw)
         self.pe = pefile.PE(data=raw, fast_load=True)
         pe = self.pe.OPTIONAL_HEADER
         self.base = pe.ImageBase
@@ -170,8 +169,7 @@ def originals(args):
     us = decomp_symbols(args.decomp, args.commit)
     required = set(source_names(us, source_files(ROOT / "src") + check_files(ROOT)))
 
-    # Port blocks cover only the marked US addresses used to generate them. A new marker
-    # between two block endpoints is not evidence that the new symbol moved with them.
+    # A block is evidence only for the US markers that produced it, not for a newer marker inside its range.
     belt = us_table["symbols"]
     by_address = {int(obj["address"], 16): name for name, obj in belt.items()}
     require(len(by_address) == len(belt), "Ambiguous addresses in Utility Belt US table")
@@ -206,7 +204,6 @@ def originals(args):
 
 
 def generate(args):
-    rows = []
     builds = []
     names = None
     for entry, original in originals(args):
@@ -230,11 +227,11 @@ def generate(args):
                     f"{region}: {name} has wrong section")
         if region == "us":
             us_base = original.base
-        rows.append((region, entry["exe_sha256"], original.size, list(rvas.values())))
         builds.append(dict(region=region, iso=entry["iso"], member=entry["member"], sha256=entry["exe_sha256"],
-                           file_size=original.size, rvas=rvas, operands=original.derived,
+                           rvas=rvas, operands=original.derived,
                            operand_only=original.operand_only, decomp_commit=args.commit, port_decomp_commit=original.port_commit))
-    text = render(args.commit, us_base, names, rows)
+    rows = [(b["region"], b["sha256"]) for b in builds]
+    text = render(args.commit, us_base, rows, [(n, [b["rvas"][n] for b in builds]) for n in names])
     if args.output:
         with args.output.open("x", encoding="utf-8", newline="\n") as output:
             output.write(text)

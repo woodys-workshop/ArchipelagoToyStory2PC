@@ -1,9 +1,10 @@
 #ifndef _WIN32
 #define __cdecl
 #endif
+static int native_frame[11]; // The save menu's callers keep its page at ESP+0x24.
+static int& menu_page = native_frame[10];
+#define _AddressOfReturnAddress() static_cast<void*>(native_frame)
 #include "../src/progress.cpp"
-static int menu_page; // The native caller's stack local.
-#define NATIVE_MENU_PAGE menu_page
 #include "../src/save_binding.cpp"
 #include "../src/state.hpp"
 

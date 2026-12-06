@@ -82,8 +82,7 @@ bool inside_text(std::uintptr_t address, std::size_t length) {
 struct Call {
     std::uintptr_t site, original, replacement;
 };
-std::vector<Call>* staging = nullptr; // Game thread, only during install.
-std::vector<Call> active_calls;
+std::vector<Call> staged_calls, active_calls; // Game thread. Each install starts with no staged calls.
 std::atomic<GameHooks> active_hooks{GameHooks::none};
 
 bool original_call(const Call& call) {
@@ -104,10 +103,8 @@ bool change_calls(const std::vector<Call>& calls, bool install, std::string& rea
     GetSystemInfo(&info);
     const auto mask = ~static_cast<std::uintptr_t>(info.dwPageSize - 1);
     std::map<std::uintptr_t, DWORD> pages;
-    std::vector<const Call*> changes;
     for (const auto& c : calls) {
         if (!install && !owns_call(c)) continue;
-        changes.push_back(&c);
         pages[(c.site + 1) & mask] = 0;
         pages[(c.site + 4) & mask] = 0;
     }
@@ -122,18 +119,13 @@ bool change_calls(const std::vector<Call>& calls, bool install, std::string& rea
         }
         protection = old;
     }
-    const Call* conflict = nullptr;
-    if (writable && install) {
-        for (auto* c : changes) {
-            if (!original_call(*c)) { conflict = c; break; }
-        }
-    }
-    if (writable && !conflict) {
-        for (auto* c : changes) {
-            if (!install && !owns_call(*c)) continue;
-            const auto target = install ? c->replacement : c->original;
-            const auto distance = static_cast<std::uint32_t>(target - (c->site + 5));
-            std::memcpy(reinterpret_cast<void*>(c->site + 1), &distance, sizeof(distance));
+    const auto conflict = writable && install ? std::find_if_not(calls.begin(), calls.end(), original_call) : calls.end();
+    if (writable && conflict == calls.end()) {
+        for (const auto& c : calls) {
+            if (!install && !owns_call(c)) continue;
+            const auto target = install ? c.replacement : c.original;
+            const auto distance = static_cast<std::uint32_t>(target - (c.site + 5));
+            std::memcpy(reinterpret_cast<void*>(c.site + 1), &distance, sizeof(distance));
         }
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(text_start), original_text.size());
     }
@@ -141,7 +133,7 @@ bool change_calls(const std::vector<Call>& calls, bool install, std::string& rea
         DWORD unused;
         if (protection) VirtualProtect(reinterpret_cast<void*>(page), info.dwPageSize, protection, &unused);
     }
-    if (conflict) return refuse(reason, "Game call or target already changed at RVA " + std::to_string(conflict->site - base));
+    if (conflict != calls.end()) return refuse(reason, "Game call or target already changed at RVA " + std::to_string(conflict->site - base));
     return writable || refuse(reason, "Cannot make a game call operand writable");
 }
 
@@ -354,15 +346,13 @@ LRESULT CALLBACK window_call(int code, WPARAM w, LPARAM l) {
             auto* game = installation.pending;
             if (game && msg.hwnd == installation.window) {
                 installation.pending = nullptr;
-                std::vector<Call> calls;
-                staging = &calls;
+                staged_calls.clear();
                 try {
-                    if (install_title_display(*game, installation.reason) && change_calls(calls, true, installation.reason)) {
+                    if (install_title_display(*game, installation.reason) && change_calls(staged_calls, true, installation.reason)) {
                         installed_game = game;
                         if (!game->bad_ini && !game->at<std::int16_t>("Toy2::g_pastInitialBoot")) set_title_connection(ConnectionMode::retry);
                     }
                 } catch (const std::exception& e) { installation.reason = e.what(); }
-                staging = nullptr;
             }
         }
     }
@@ -374,12 +364,9 @@ bool initialize_game(Game& game, std::string& reason) {
     wchar_t path[32768];
     const auto n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     if (!n || n == ARRAYSIZE(path)) return refuse(reason, "Cannot identify the process executable");
-    std::ifstream in(std::filesystem::path(path), std::ios::binary | std::ios::ate);
-    const auto length = in.tellg();
-    if (std::none_of(std::begin(regions), std::end(regions), [length](const Region& r) { return length == r.file_size; }))
-        return refuse(reason, "Unrecognized executable size; use an original PC toy2.exe");
-    std::vector<unsigned char> file(static_cast<std::size_t>(length));
-    if (!in.seekg(0).read(reinterpret_cast<char*>(file.data()), length)) return refuse(reason, "Cannot read the original executable");
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    const std::vector<unsigned char> file((std::istreambuf_iterator<char>(in)), {});
+    if (file.empty()) return refuse(reason, "Cannot read the original executable");
     unsigned char hash[32];
     DWORD count = sizeof(hash);
     if (!CryptHashCertificate2(L"SHA256", 0, nullptr, file.data(), static_cast<DWORD>(file.size()), hash, &count) || count != sizeof(hash))
@@ -407,9 +394,9 @@ bool initialize_game(Game& game, std::string& reason) {
 }
 
 std::uintptr_t Game::address(std::string_view name) const {
-    auto found = std::lower_bound(std::begin(symbol_names), std::end(symbol_names), name);
-    if (found == std::end(symbol_names) || *found != name) throw std::runtime_error("Missing game symbol: " + std::string(name));
-    return base + release->rvas[found - std::begin(symbol_names)];
+    auto found = std::partition_point(std::begin(symbols), std::end(symbols), [&](const Symbol& s) { return s.name < name; });
+    if (found == std::end(symbols) || found->name != name) throw std::runtime_error("Missing game symbol: " + std::string(name));
+    return base + found->rvas[release - regions];
 }
 
 int Game::file() const {
@@ -486,10 +473,10 @@ bool register_game_call(std::uintptr_t site, std::uintptr_t original, std::uintp
     if (!inside_text(site, 5) || !inside_text(original, 8)) return refuse(reason, "Invalid native call registration");
     Call call{site, original, replacement};
     if (!original_call(call)) return refuse(reason, "Game call or target already changed at RVA " + std::to_string(site - base));
-    for (const auto& c : *staging) {
+    for (const auto& c : staged_calls) {
         if (c.site < site + 5 && site < c.site + 5) return refuse(reason, "Overlapping native calls at RVA " + std::to_string(site - base));
     }
-    staging->push_back(call);
+    staged_calls.push_back(call);
     return true;
 }
 
@@ -504,35 +491,31 @@ bool set_game_hooks(GameHooks wanted, std::string& reason) {
             if (current == GameHooks::gameplay) stop_moves();
             if (!removed) return false;
         } else {
-            std::vector<Call> calls;
-            staging = &calls;
-            const bool valid = (current != GameHooks::none || install_profile_menu(*installed_game, reason)) &&
-                               (wanted != GameHooks::gameplay || stage_gameplay(*installed_game, reason));
-            staging = nullptr;
-            if (!valid) return false;
+            staged_calls.clear();
+            if ((current == GameHooks::none && !install_profile_menu(*installed_game, reason)) ||
+                (wanted == GameHooks::gameplay && !stage_gameplay(*installed_game, reason))) return false;
             for (const auto& call : active_calls) {
                 if (!owns_call(call)) return refuse(reason, "Profile hook changed at RVA " + std::to_string(call.site - base));
             }
-            active_calls.reserve(active_calls.size() + calls.size());
-            if (!change_calls(calls, true, reason)) return false;
-            active_calls.insert(active_calls.end(), calls.begin(), calls.end());
+            active_calls.reserve(active_calls.size() + staged_calls.size());
+            if (!change_calls(staged_calls, true, reason)) return false;
+            active_calls.insert(active_calls.end(), staged_calls.begin(), staged_calls.end());
         }
         active_hooks = wanted;
         return true;
     } catch (const std::exception& e) {
-        staging = nullptr;
         return refuse(reason, e.what());
     }
 }
 
 bool save_binding_ready() { return active_hooks.load() != GameHooks::none; }
 
-bool install_frames(Game& game, std::string& reason) {
+bool install_frames(Game& game, std::string& reason, unsigned wait_ms) {
     // BuildWindow registers the Toy2 class on the thread that calls Run. Wait only for
     // that window at startup; every subsequent update comes from the game's own call site.
     HWND window = nullptr;
     DWORD thread = 0;
-    auto deadline = GetTickCount64() + 120000;
+    auto deadline = GetTickCount64() + wait_ms;
     do {
         while ((window = FindWindowExW(nullptr, window, L"Toy2", nullptr))) {
             DWORD pid;
@@ -546,31 +529,29 @@ bool install_frames(Game& game, std::string& reason) {
     HMODULE module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(&window_call), &module)) return refuse(reason, "Cannot identify the ASI module");
+    HHOOK hook = SetWindowsHookExW(WH_CALLWNDPROC, window_call, module, thread);
+    if (!hook) return refuse(reason, "Cannot attach the Toy2 window hook (Win32 error " + std::to_string(GetLastError()) + ")");
     {
         std::lock_guard lock(installation.mutex);
         installation.window = window;
         installation.pending = &game;
     }
-    HHOOK hook = SetWindowsHookExW(WH_CALLWNDPROC, window_call, module, thread);
+    // WinMain creates Toy2 before initializing audio and video. Its thread can go
+    // without pumping messages during that work. Keep one request until the startup deadline.
     DWORD error = ERROR_TIMEOUT;
     LRESULT sent = 0;
-    if (hook) {
-        // WinMain creates Toy2 before initializing audio and video. Its thread can go
-        // without pumping messages during that work. Keep one request until the startup deadline.
-        const auto now = GetTickCount64();
-        if (now < deadline) {
-            SetLastError(ERROR_SUCCESS);
-            sent = SendMessageTimeoutW(window, WM_NULL, reinterpret_cast<WPARAM>(&installation), 0,
-                                       SMTO_BLOCK | SMTO_ERRORONEXIT, static_cast<UINT>(deadline - now), nullptr);
-            if (!sent) error = GetLastError();
-        }
-        UnhookWindowsHookEx(hook);
-    } else error = GetLastError();
+    const auto now = GetTickCount64();
+    if (now < deadline) {
+        SetLastError(ERROR_SUCCESS);
+        sent = SendMessageTimeoutW(window, WM_NULL, reinterpret_cast<WPARAM>(&installation), 0,
+                                   SMTO_BLOCK | SMTO_ERRORONEXIT, static_cast<UINT>(deadline - now), nullptr);
+        if (!sent) error = GetLastError();
+    }
+    UnhookWindowsHookEx(hook);
     std::lock_guard lock(installation.mutex);
     installation.pending = nullptr;
     if (installed_game == &game) return true;
     if (!installation.reason.empty()) return refuse(reason, installation.reason);
-    if (!hook) return refuse(reason, "Cannot attach the Toy2 window hook (Win32 error " + std::to_string(error) + ")");
     if (!sent) return refuse(reason, "The Toy2 window did not answer the hook installer (Win32 error " + std::to_string(error) + ")");
     return refuse(reason, "The game window did not run the hook installer");
 }

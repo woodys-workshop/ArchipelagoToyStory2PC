@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 
 from tools.apworld import open_apworld
 from tools.build_curl import SYSTEM_LIBS, build_curl, build_zlib
-from tools.symbol_names import TABLE, initializer
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -51,9 +50,9 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
     def run(*command):
         subprocess.run(command, cwd=work, check=True)
 
-    def compile_source(source, *flags):
+    def compile_source(source):
         obj = source.stem + "_test.obj"
-        run(*compiler, "/UNDEBUG", *flags, "/c", source, f"/Fo{obj}")
+        run(*compiler, "/UNDEBUG", "/c", source, f"/Fo{obj}")
         return obj
 
     prefix = work / "wineprefix"
@@ -79,6 +78,7 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
         "overlay_font": [objects["overlay_font"]],
         "video_panel": [objects["skip_videos"]],
         "network": [obj for obj in compiled if obj.stem != "network"],
+        "startup": [obj for obj in compiled if obj.stem != "game"],
     }
     try:
         for name, inputs in programs.items():
@@ -86,19 +86,6 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
             run(*linker, "/subsystem:console", f"/out:{name}.exe", test, *inputs, *libraries)
             args = [fixture.name] if name == "network" else []
             execute(name, *args)
-
-        # startup.cpp supplies game.cpp and calls the installer explicitly from a same-size, unknown host EXE.
-        entry = compile_source(ROOT / "src/entry.cpp", "/DDllMain=unused_entry")
-        client = [obj for obj in compiled if obj.stem not in ("game", "entry")]
-        run(*linker, "/dll", "/out:startup.dll", "/implib:startup.lib", compile_source(tests / "startup.cpp"), entry, *client, *libraries)
-        host = work / "startup_host.cpp"
-        host.write_text('extern "C" __declspec(dllimport) int __cdecl startup_tests();\nint main() { return startup_tests(); }\n')
-        run(*linker, "/subsystem:console", "/out:startup.exe", compile_source(host), "startup.lib")
-        regions = initializer((ROOT / TABLE).read_text(encoding="utf-8"), "regions")
-        with (work / "startup.exe").open("ab") as exe:
-            host_size = exe.tell()
-            exe.truncate(min(size for _, _, size, _ in regions if size >= host_size))
-        execute("startup")
     finally:
         if env is not None and prefix.is_dir():
             subprocess.run([env.get("WINESERVER", "wineserver"), "-k"], env=env)

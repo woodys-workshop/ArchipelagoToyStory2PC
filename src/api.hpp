@@ -127,7 +127,7 @@ struct Game {
 };
 
 bool initialize_game(Game& game, std::string& reason);
-bool install_frames(Game& game, std::string& reason);
+bool install_frames(Game& game, std::string& reason, unsigned wait_ms = 120000);
 bool in_gameplay_frame();
 inline std::string_view level_name(int file) {
     constexpr std::string_view names[] = {"", "Andy's House", "Andy's Neighborhood", "Slime Time", "Construction Yard",

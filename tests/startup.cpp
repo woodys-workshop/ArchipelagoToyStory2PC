@@ -1,21 +1,10 @@
-// Build the x86 client DLL with this file in place of game.cpp and rename entry.cpp's DllMain to disable autostart.
-// Link a console EXE that calls startup_tests(), then pad the EXE to any region's file_size in src/regions.inc.
+// Link the x86 client into a console EXE with this file in place of game.cpp.
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
 
-static ULONGLONG WINAPI startup_clock() {
-    thread_local bool first = true;
-    auto now = GetTickCount64();
-    if (!first) return now;
-    first = false;
-    return now - 120000 + 400;
-}
-
-#define GetTickCount64 startup_clock
 #include "../src/game.cpp"
-#undef GetTickCount64
 
 namespace {
 unsigned messages = 0;
@@ -40,13 +29,11 @@ void pump() {
 void trial(ap::Game& game, const char* label, const char* expected, bool dispatch = false) {
     const auto received = messages;
     const auto start = GetTickCount64();
-    auto done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    check(done != nullptr, "create completion event");
     std::string reason;
     std::thread worker([&] {
-        check(!ap::install_frames(game, reason), "accepted the test host");
-        SetEvent(done);
+        check(!ap::install_frames(game, reason, 400), "accepted the test host");
     });
+    HANDLE done = worker.native_handle();
     for (;;) {
         auto wait = dispatch ? MsgWaitForMultipleObjects(1, &done, FALSE, 2000, QS_ALLINPUT) : WaitForSingleObject(done, 2000);
         if (wait == WAIT_OBJECT_0) break;
@@ -54,9 +41,8 @@ void trial(ap::Game& game, const char* label, const char* expected, bool dispatc
         pump();
     }
     worker.join();
-    CloseHandle(done);
     pump(); // A late message must not start a transaction after refusal.
-    check(!ap::installation.pending && !ap::installed_game && !ap::staging, "installer still armed");
+    check(!ap::installation.pending && !ap::installed_game, "installer still armed");
     if (dispatch) {
         check(!reason.empty() && reason == ap::installation.reason, "lost the registration refusal");
         check(messages == received + 1, "expected one installer delivery");
@@ -118,8 +104,9 @@ void refused_selector() {
 
 void fatal_menu_callbacks(ap::Game& game) {
     using namespace ap;
-    const auto& rvas = release->rvas;
-    std::vector<unsigned char> memory(*std::max_element(std::begin(rvas), std::end(rvas)) + 512);
+    std::uint32_t top = 0;
+    for (const auto& symbol : symbols) top = std::max(top, symbol.rvas[release - regions]);
+    std::vector<unsigned char> memory(top + 512);
     base = reinterpret_cast<std::uintptr_t>(memory.data());
     installed_game = &game;
     active_hooks = GameHooks::gameplay;
@@ -145,7 +132,7 @@ void fatal_menu_callbacks(ap::Game& game) {
 }
 }
 
-extern "C" __declspec(dllexport) int __cdecl startup_tests() {
+int main() {
     HINSTANCE module = GetModuleHandleW(nullptr);
     const auto* image = reinterpret_cast<const unsigned char*>(module);
     const auto& pe = *reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
@@ -153,7 +140,7 @@ extern "C" __declspec(dllexport) int __cdecl startup_tests() {
     const std::vector<unsigned char> original(text, text + pe.OptionalHeader.SizeOfCode);
     ap::Game game;
     std::string reason;
-    check(!ap::initialize_game(game, reason) && reason.find("Unknown toy2.exe SHA-256: ") == 0, "same-size unknown executable");
+    check(!ap::initialize_game(game, reason) && reason.find("Unknown toy2.exe SHA-256: ") == 0, "unknown executable");
     std::puts(reason.c_str());
 
     // No original .text is mapped: hook installation must refuse this fixture before any write.
@@ -180,5 +167,4 @@ extern "C" __declspec(dllexport) int __cdecl startup_tests() {
     call_transaction();
     refused_selector();
     fatal_menu_callbacks(game);
-    return 0;
 }

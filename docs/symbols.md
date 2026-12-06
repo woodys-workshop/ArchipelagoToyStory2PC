@@ -1,6 +1,6 @@
 # PC game symbols
 
-The ASI looks up original game functions and globals by name in [`src/regions.inc`](../src/regions.inc). That file records the decompilation commit, the US image base and one row of relative virtual addresses (RVAs) for each supported executable. Ordinary builds use the checked-in file.
+The ASI looks up original game functions and globals by name in [`src/regions.inc`](../src/regions.inc). That file records the decompilation commit, the US image base, the supported executables and one row per symbol with its relative virtual address (RVA) in each executable. Ordinary builds use the checked-in file.
 
 ## Check or refresh names
 
@@ -34,7 +34,7 @@ python3 tools/symbol_names.py --decomp "$decomp" --commit "$target"
 
 A rename requires unique markers of the same kind at the same original US address in both commits (`STUB` and `FUNCTION` are compatible). The patch updates game lookups and qualified symbol literals in the ASI, C++ tests and regional checks.
 
-The generated name columns stay sorted together with each region's RVAs. Missing markers, reused names, code/data changes or a stale US column need investigation. To add a symbol, use the regional generator below to establish its addresses. A name-only check cannot establish an address for a new region, a field offset, or a changed calling convention.
+The generated symbol rows stay sorted by name, each with its RVAs in region order. Missing markers, reused names, code/data changes or a stale US column need investigation. To add a symbol, use the regional generator below to establish its addresses. A name-only check cannot establish an address for a new region, a field offset, or a changed calling convention.
 
 ## Regenerate regional addresses
 
