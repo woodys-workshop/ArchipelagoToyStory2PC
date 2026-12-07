@@ -93,6 +93,10 @@ def read_options(module, world):
     return options, keys
 
 
+def option_lines(options, keys):
+    return [f"{name}: {json.dumps(spec)}" + (" [YAML only]" if name not in keys else "") for name, spec in options.items()]
+
+
 def check_options(options, keys):
     """The archive must write every key that the client requires and keep each option within the client's range."""
     equal("slot_data keys that the client requires", REQUIRED & keys, REQUIRED)
@@ -314,28 +318,32 @@ def main():
     parser.add_argument("--packets", type=Path,
                         help="check JSON Connected or DataPackage packets, including full ReceivedItems histories with starting inventory")
     args = parser.parse_args()
+    part = "archive"
     try:
         modules, world, version = read_modules(args.archive)
         options, keys = read_options(modules["options"], world)
+        part = "slot data that the client reads"
         check_options(options, keys)
+        part = "catalog"
         package, fixed, coins = read_registry(modules, world)
+        part = "room fixtures"
         check_fixtures(keys, package, fixed, coins)
         print(f"{args.archive}: APWorld {version}, 152 items, 1978 locations, "
               f"{len(options)} declared YAML options, {len(keys)} slot_data keys")
         print("Room fixtures: 118 solo and 320 mixed-slot locations")
         print(f"DataPackage checksum: {PACKAGE_CHECKSUM}")
         if args.list == "options":
-            for name, spec in options.items():
-                print(f"{name}: {json.dumps(spec)}" + (" [YAML only]" if name not in keys else ""))
+            print("\n".join(option_lines(options, keys)))
             print("Additional slot_data keys:", ", ".join(sorted(keys - set(options))))
         elif args.list:
             for name, code in sorted(package[args.list[:-1] + "_name_to_id"].items(), key=lambda kv: kv[1]):
                 print(code, name, sep="\t")
         if args.packets:
+            part = "room packets"
             packets = json.loads(args.packets.read_text(encoding="utf-8"))
             check_packets(packets, keys, package, fixed, coins)
     except (BadZipFile, KeyError, OSError, ValueError, TypeError) as exc:
-        parser.exit(1, f"Contract check failed: {exc}\n")
+        parser.exit(1, f"Contract check failed ({part}): {exc}\n")
 
 
 if __name__ == "__main__":

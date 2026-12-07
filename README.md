@@ -39,7 +39,22 @@ Add `--win32-tests` to the build command to run the Win32 tests: [INI parsing](t
 
 ## Checking APWorld changes
 
-1. Run `python3 tests/contract.py toystory2.apworld`. If the catalog changed, review the changes and update `checksum` and `catalog_hash` in [src/network.cpp](src/network.cpp) using the values computed by the [contract checker](tests/contract.py). Build with the local APWorld and install the same archive in Archipelago (`custom_worlds/` in a writable installation).
+To update the client to a new APWorld, keep the previous release's archive as `toystory2.apworld` in the repository root, save the new archive elsewhere and run the update script on it. The script compares the two and stops if they have the same content. It has the requirements of the tests and of a build with `--win32-tests`, which needs Wine and a display on Linux:
+
+```sh
+new=/absolute/path/to/new/toystory2.apworld
+python3 tools/update_apworld.py "$new" /path/to/sdk
+```
+
+The script runs the [contract checker](tests/contract.py), compares the two archives and prints the changed options, the number of changed route rows, and the changed lines of the PS1 connector and the launcher. Read those lines for behavior that the PC client mirrors and for what the launcher downloads and installs. Then the script sets `TS2AP_VERSION`, runs the host suite, builds with the Win32 tests, lets the APWorld's launcher install the ZIP, puts the new archive in the repository root and prints the commit and release commands. It commits and publishes nothing.
+
+The script stops before it changes a file when the client has to follow a change. Resolve the stop and run it again:
+
+- **Contract:** the checker names the part that changed. Follow the steps below. Slot data that the client reads needs client code first.
+- **Rex's hiding spots:** the build takes them from the archive. Build with `--apworld "$new"`, test Hide 'n Seek in the game and add `--rex-tested`.
+- **Coin rows:** add `--game-data /path/to/game/data` to check [src/coin_map.hpp](src/coin_map.hpp) against the game's levels.
+
+1. Run `python3 tests/contract.py "$new"`. If the catalog changed, review the changes and update `checksum` and `catalog_hash` in [src/network.cpp](src/network.cpp) using the values computed by the checker. Build with `--apworld "$new"` and install the same archive in Archipelago (`custom_worlds/` in a writable installation).
 2. From the repository root, generate the [solo](tests/fixtures/solo/players.yaml) and [mixed](tests/fixtures/mixed/players.yaml) rooms with the seeds recorded in the [slot data fixtures](tests/fixtures/slot-data.json):
 
    ```sh
@@ -54,9 +69,9 @@ Add `--win32-tests` to the build command to run the Win32 tests: [INI parsing](t
 4. In the fixture, set `solo` to `SoloBuzz`'s `Connected.slot_data`. For `mixed_changes`, keep only the top-level fields in `Buzz`'s `Connected.slot_data` that differ from `solo`, including their complete values. Record the archive's version and SHA-256 and the Archipelago version in `generator`: that block names the archive that generated the fixture, so it changes only when the fixture is generated again. Save a Toy Story 2 `DataPackage` reply as `packets.json`: it contains the IDs the room actually registered. Run the suite, compare the checker's reconstructed catalog with that packet, and check the coin placements against the game's `data` directory:
 
    ```sh
-   python3 tests/run.py --apworld toystory2.apworld
-   python3 tests/contract.py toystory2.apworld --packets packets.json
-   python3 tools/generate_coin_map.py toystory2.apworld /path/to/game/data --check
+   python3 tests/run.py --apworld "$new"
+   python3 tests/contract.py "$new" --packets packets.json
+   python3 tools/generate_coin_map.py "$new" /path/to/game/data --check
    ```
 
    Omit `--check` to regenerate [src/coin_map.hpp](src/coin_map.hpp).
