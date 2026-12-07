@@ -17,7 +17,7 @@ struct MoviePlayer {
     int* mpeg_disabled;
     int (*by_id)(int);
 };
-// Empty unless the live movie path matches the regional original or recognized Fix edits.
+// Empty unless the live movie path matches the regional original or recognized Fix and LiveSplit edits.
 MoviePlayer original_movie_player(std::uintptr_t unlock);
 MoviePlayer movie_player_in_transition(std::uintptr_t transition);
 

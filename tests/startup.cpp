@@ -91,6 +91,28 @@ void call_transaction() {
     std::puts("Hook transaction: unavailable page, cross-page call, changed site and exact ownership passed.");
 }
 
+void movie_transition() {
+    auto* code = static_cast<unsigned char*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    check(code != nullptr, "allocate test transition");
+    const auto transition = reinterpret_cast<std::uintptr_t>(code);
+    code[0x91] = 0xe8; // The transition's call of the by-ID player, here at +0x200.
+    const std::uint32_t distance = 0x200 - 0x96;
+    std::memcpy(code + 0x92, &distance, 4);
+    ap::text_start = transition;
+    ap::original_text.assign(code, code + 0x1000);
+    auto recognized = [&] { return ap::movie_player_in_transition(transition).by_id != nullptr; };
+    check(recognized(), "refused the original movie transition");
+    code[0x10] = 0x72; // ReduceLoads
+    code[0x8a] = 0xeb; // SkipCutscenes
+    for (int site : {0x09, 0x96, 0x9c}) std::memcpy(code + site, "\xe9\x11\x22\x33\x44\x90", site == 0x09 ? 6 : 5); // LiveSplit
+    check(recognized(), "refused the Fix and LiveSplit edits of the movie transition");
+    code[0x9b] = 0x90; // The return between LiveSplit's two exit jumps belongs to neither.
+    check(!recognized(), "accepted an unrecognized edit of the movie transition");
+    check(VirtualFree(code, 0, MEM_RELEASE), "release test transition");
+    ap::original_text.clear();
+    std::puts("Movie transition: original, Fix and LiveSplit edits recognized; another edit refused.");
+}
+
 void refused_selector() {
     ap::active_hooks = ap::GameHooks::gameplay;
     ap::world.ready = false; // Terminal refusal during the fade from Start AP or Continue.
@@ -165,6 +187,7 @@ int main() {
     check(std::equal(original.begin(), original.end(), text), "host code changed");
     std::printf("%zu host code bytes unchanged\n", original.size());
     call_transaction();
+    movie_transition();
     refused_selector();
     fatal_menu_callbacks(game);
 }

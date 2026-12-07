@@ -460,6 +460,8 @@ MoviePlayer movie_player_in_transition(std::uintptr_t transition) {
             if (live[i] == original[i]) continue;
             if (i == 0x10 && live[i] == 0x72) continue; // ReduceLoads: skip the wait for a zero background.
             if (i == 0x8a && live[i] == 0xeb) continue; // SkipCutscenes: jump past the by-ID player.
+            if (i == 0x09 && live[i] == 0xe9) { i += 5; continue; } // LiveSplit: a 6-byte jump to its load counter at the entry
+            if ((i == 0x96 || i == 0x9c) && live[i] == 0xe9) { i += 4; continue; } // and a 5-byte one at each exit.
             return {};
         }
         const auto player = original_game_callee(transition + 0x91);
