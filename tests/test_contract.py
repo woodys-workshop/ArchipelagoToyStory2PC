@@ -17,10 +17,10 @@ class RegistryTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
     def test_option_schema_must_match_manifest_version(self):
         modules, world, version = read_modules(os.environ["TS2_TEST_APWORLD"])
-        if version not in ("4.0.0", "4.0.1"):
-            self.skipTest("requires Toy Story 2 4.0.0 or 4.0.1")
-        other_version = "4.0.1" if version == "4.0.0" else "4.0.0"
-        with self.assertRaisesRegex(ValueError, "omit_souls option"):
+        if version not in ("4.0.0", "4.0.1", "4.0.2"):
+            self.skipTest("requires Toy Story 2 4.0.0, 4.0.1 or 4.0.2")
+        other_version = "4.0.0" if version == "4.0.1" else "4.0.1"
+        with self.assertRaisesRegex(ValueError, "omit_souls option|declared YAML options"):
             read_options(modules["options"], world, other_version)
 
 

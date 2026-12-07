@@ -28,7 +28,7 @@ YAML_ONLY = {
     "dizzy_buzz_trap_weight", "eject_buzz_trap_weight", "no_time_to_lose_trap_weight",
     "whoa_trap_weight", "buzz_is_hearing_voices_trap_weight", "jump_scare_trap_weight",
     "one_life_filler_weight", "extra_battery_filler_weight", "invincible_buzz_filler_weight",
-    "determination_filler_weight", "buzz_quip_filler_weight",
+    "determination_filler_weight", "buzz_quip_filler_weight", "late_moves",
 }
 
 
@@ -64,7 +64,7 @@ def read_modules(path):
 def read_options(module, world, version):
     toggle = {"default": 0, "option_false": 0, "option_true": 1}
     types = {"Toggle": toggle, "DefaultOnToggle": {**toggle, "default": 1}, "Range": {},
-             "Choice": {}, "StartInventoryPool": {"default": {}}, "OptionSet": {"default": []}}
+             "Choice": {}, "StartInventoryPool": {"default": {}}, "OptionSet": {"default": []}, "OptionList": {"default": []}}
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef) and stmt.bases[0].id in types:
             attrs = {name: ast.literal_eval(expr) for name, expr in assignments(stmt).items()
@@ -89,13 +89,15 @@ def read_options(module, world, version):
     keys.update(f"{cat}_{suffix}" for cat in MISSION_CATEGORIES for suffix in suffixes)
     if not isinstance(version, str):
         raise ValueError("expected a world_version string in the APWorld manifest")
-    has_omissions = tuple(map(int, version.split("."))) >= (4, 0, 1)
+    release = tuple(map(int, version.split(".")))
+    has_omissions = release >= (4, 0, 1)
+    has_late_moves = release >= (4, 0, 2)
     equal(f"APWorld {version} omit_souls option", "omit_souls" in options, has_omissions)
     if has_omissions:
         equal("generated on_screen_item_feed", ast.unparse(fields["on_screen_item_feed"]), "3")
-    equal("declared YAML options (including AP start_inventory_from_pool)", len(options), 103)
+    equal("declared YAML options (including AP start_inventory_from_pool)", len(options), 104 if has_late_moves else 103)
     equal("slot_data keys", len(keys), 97 if has_omissions else 96)
-    equal("YAML inputs absent from slot_data", set(options) - keys, YAML_ONLY)
+    equal("YAML inputs absent from slot_data", set(options) - keys, YAML_ONLY if has_late_moves else YAML_ONLY - {"late_moves"})
     equal("additional slot_data keys", keys - set(options), GENERATED if has_omissions else GENERATED - {"on_screen_item_feed"})
     return options, keys
 

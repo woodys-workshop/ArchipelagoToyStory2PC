@@ -15,8 +15,8 @@ class VideoRoutesTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
     def test_toy_barn_checkout_base_routes(self):
         with open_apworld(os.environ["TS2_TEST_APWORLD"]) as (world, version):
-            if version not in ("4.0.0", "4.0.1"):
-                self.skipTest("requires Toy Story 2 4.0.0 or 4.0.1")
+            if version not in ("4.0.0", "4.0.1", "4.0.2"):
+                self.skipTest("requires Toy Story 2 4.0.0, 4.0.1 or 4.0.2")
             rules = {key: tiers[0] for key, _, level, _, tiers, _ in converter.routes(world) if level == "Al's Toy Barn"}
         alternate = " or (Double Jump and Pole Vault and Rope Sliding)"
         if version == "4.0.0":

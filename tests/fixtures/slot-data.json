@@ -1,8 +1,8 @@
 {
   "generator": {
     "archipelago": "0.6.8",
-    "world_version": "4.0.1",
-    "apworld_sha256": "a7180c64d372dd3b933f2c4cd7e21c34092e51fb1407c7ab8070de2680856c18",
+    "world_version": "4.0.2",
+    "apworld_sha256": "8b8d910dfec0544b9d8f7d306bc0e48ff2401c00cf5244e544e3432f3ce5610b",
     "solo_seed": 20261128,
     "mixed_seed": 20261129
   },
