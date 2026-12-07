@@ -18,18 +18,15 @@ GAME = "Toy Story 2"
 # The client requires this checksum in RoomInfo and this hash of the DataPackage's name/ID maps.
 PACKAGE_CHECKSUM, CATALOG_HASH = re.findall(r'^constexpr char (?:checksum|catalog_hash)\[\] = "(\w+)";',
                                             (HERE.parent / "src/network.cpp").read_text(encoding="utf-8"), re.M)
+# The client requires these slot_data keys: numbers in the range of their row (0 to 1 without one), arrays, objects and the seed.
+SLOT = (HERE.parent / "src/slot.cpp").read_text(encoding="utf-8")
+NUMBERS = re.search(r"constexpr Range numbers\[\] = \{(.+?)\n\};", SLOT, re.S)[1]
+RANGES = {key: (int(low or 0), int(high or 1)) for key, low, high in re.findall(r'\{"(\w+)"(?:, (\d+), (\d+))?\}', NUMBERS)}
+if not len(RANGES) == NUMBERS.count("{") == NUMBERS.count('"') / 2:
+    raise ValueError("a row of numbers[] in src/slot.cpp was not read")
+ARRAYS, OBJECTS = re.findall(r"for \(auto key : \{(.+?)\}\)", SLOT)
+REQUIRED = {*RANGES, *re.findall(r'"(\w+)"', ARRAYS + OBJECTS), "seed_name"}
 MISSION_CATEGORIES = ("race", "hamm", "boss", "hidden", "missing_toys", "potato_head")
-GENERATED = {
-    "coin_totals", "coin_wallet", "hamm_shop_prices", "rex_spots", "music_normal_map",
-    "missions", "mission_required", "on_screen_item_feed", "seed_name",
-}
-YAML_ONLY = {
-    "start_inventory_from_pool", "coin_total_random_min", "coin_total_random_max", "local_filler",
-    "dizzy_buzz_trap_weight", "eject_buzz_trap_weight", "no_time_to_lose_trap_weight",
-    "whoa_trap_weight", "buzz_is_hearing_voices_trap_weight", "jump_scare_trap_weight",
-    "one_life_filler_weight", "extra_battery_filler_weight", "invincible_buzz_filler_weight",
-    "determination_filler_weight", "buzz_quip_filler_weight", "late_moves",
-}
 
 
 def equal(label, actual, expected):
@@ -61,10 +58,9 @@ def read_modules(path):
     return modules, world, version
 
 
-def read_options(module, world, version):
+def read_options(module, world):
     toggle = {"default": 0, "option_false": 0, "option_true": 1}
-    types = {"Toggle": toggle, "DefaultOnToggle": {**toggle, "default": 1}, "Range": {},
-             "Choice": {}, "StartInventoryPool": {"default": {}}, "OptionSet": {"default": []}, "OptionList": {"default": []}}
+    types = {"Toggle": toggle, "DefaultOnToggle": {**toggle, "default": 1}, "Range": {}, "Choice": {}}
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef) and stmt.bases[0].id in types:
             attrs = {name: ast.literal_eval(expr) for name, expr in assignments(stmt).items()
@@ -79,7 +75,7 @@ def read_options(module, world, version):
             types[required] = {**types[pool], "default": need}
 
     cls = next(node for node in module.body if getattr(node, "name", None) == "ToyStory2Options")
-    options = {n.target.id: types[n.annotation.id] for n in cls.body if isinstance(n, ast.AnnAssign)}
+    options = {n.target.id: types.get(n.annotation.id, {}) for n in cls.body if isinstance(n, ast.AnnAssign)}
     func = next(node for node in world.body if getattr(node, "name", None) == "fill_slot_data")
     output = next(node.value for node in func.body if isinstance(node, ast.Return))
     fields = {key.value: value for key, value in zip(output.keys, output.values) if key is not None}
@@ -87,19 +83,24 @@ def read_options(module, world, version):
     mission_fields = output.values[output.keys.index(None)]
     suffixes = ast.literal_eval(mission_fields.generators[1].iter)
     keys.update(f"{cat}_{suffix}" for cat in MISSION_CATEGORIES for suffix in suffixes)
-    if not isinstance(version, str):
-        raise ValueError("expected a world_version string in the APWorld manifest")
-    release = tuple(map(int, version.split(".")))
-    has_omissions = release >= (4, 0, 1)
-    has_late_moves = release >= (4, 0, 2)
-    equal(f"APWorld {version} omit_souls option", "omit_souls" in options, has_omissions)
-    if has_omissions:
-        equal("generated on_screen_item_feed", ast.unparse(fields["on_screen_item_feed"]), "3")
-    equal("declared YAML options (including AP start_inventory_from_pool)", len(options), 104 if has_late_moves else 103)
-    equal("slot_data keys", len(keys), 97 if has_omissions else 96)
-    equal("YAML inputs absent from slot_data", set(options) - keys, YAML_ONLY if has_late_moves else YAML_ONLY - {"late_moves"})
-    equal("additional slot_data keys", keys - set(options), GENERATED if has_omissions else GENERATED - {"on_screen_item_feed"})
+    for key, (low, high) in RANGES.items():
+        try:
+            value = ast.literal_eval(fields[key])
+        except (KeyError, ValueError):
+            continue
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{key}: the archive writes {value!r}, the client accepts {low} to {high}")
     return options, keys
+
+
+def check_options(options, keys):
+    """The archive must write every key that the client requires and keep each option within the client's range."""
+    equal("slot_data keys that the client requires", REQUIRED & keys, REQUIRED)
+    for key, (low, high) in RANGES.items():
+        if key in options:
+            values = sorted(value for name, value in options[key].items() if name.startswith(("option_", "range_")))
+            if not values or values[0] < low or values[-1] > high:
+                raise ValueError(f"{key}: the option allows {values}, the client accepts {low} to {high}")
 
 
 def relative_id(expr, base_name, base):
@@ -245,11 +246,10 @@ def active_locations(sd, loc_ids, fixed, coins):
 
 def check_slot_data(sd, keys, item_ids):
     equal("slot_data keys", set(sd), keys)
-    mode = sd["on_screen_item_feed"]
-    if type(mode) is not int or mode not in range(4):
-        raise ValueError("on_screen_item_feed must be an integer from 0 to 3")
+    for key, (low, high) in RANGES.items():
+        if key in sd and (type(sd[key]) is not int or not low <= sd[key] <= high):
+            raise ValueError(f"{key} must be an integer from {low} to {high}")
     if "omit_souls" in keys:
-        equal("generated on_screen_item_feed", mode, 3)
         names = sd["omit_souls"]
         if not isinstance(names, list) or not all(isinstance(n, str) and "Soul of " + n in item_ids for n in names):
             raise ValueError("omit_souls must be a list of bare soul names from the item catalog")
@@ -293,12 +293,9 @@ def check_packets(packets, keys, package, fixed, coins):
         raise ValueError("expected a Toy Story 2 Connected or DataPackage packet")
 
 
-def check_fixtures(options, keys, package, fixed, coins):
+def check_fixtures(keys, package, fixed, coins):
     fixtures = json.loads((HERE / "fixtures/slot-data.json").read_text(encoding="utf-8"))
     solo = fixtures["solo"]
-    unrolled = keys.intersection(options) - {"starting_levels", "pizza_planet_token_pool"}
-    for name in unrolled:
-        equal(f"solo fixture default for {name}", solo[name], options[name]["default"])
     mixed = {**solo, **fixtures["mixed_changes"]}
     if "omit_souls" in keys:
         equal("mixed fixture effective omit_souls", mixed["omit_souls"], ["Jessie", "Stinky Pete", "Zurg"])
@@ -319,15 +316,17 @@ def main():
     args = parser.parse_args()
     try:
         modules, world, version = read_modules(args.archive)
-        options, keys = read_options(modules["options"], world, version)
+        options, keys = read_options(modules["options"], world)
+        check_options(options, keys)
         package, fixed, coins = read_registry(modules, world)
-        check_fixtures(options, keys, package, fixed, coins)
-        print(f"{args.archive}: 152 items, 1978 locations, {len(options)} declared YAML options, {len(keys)} slot_data keys")
+        check_fixtures(keys, package, fixed, coins)
+        print(f"{args.archive}: APWorld {version}, 152 items, 1978 locations, "
+              f"{len(options)} declared YAML options, {len(keys)} slot_data keys")
         print("Room fixtures: 118 solo and 320 mixed-slot locations")
         print(f"DataPackage checksum: {PACKAGE_CHECKSUM}")
         if args.list == "options":
             for name, spec in options.items():
-                print(f"{name}: {json.dumps(spec)}" + (" [YAML only]" if name in YAML_ONLY else ""))
+                print(f"{name}: {json.dumps(spec)}" + (" [YAML only]" if name not in keys else ""))
             print("Additional slot_data keys:", ", ".join(sorted(keys - set(options))))
         elif args.list:
             for name, code in sorted(package[args.list[:-1] + "_name_to_id"].items(), key=lambda kv: kv[1]):

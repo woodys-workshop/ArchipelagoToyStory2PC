@@ -33,7 +33,7 @@ Outputs are `build/scripts/ToyStory2AP.asi` and `build/ToyStory2AP.zip`.
 
 ## Tests
 
-On a POSIX host with Python 3.10+, a C++17 compiler, `ar` and zlib development headers and library, run `python3 tests/run.py`. The offline suite uses bundled fixtures and needs no game, room or Windows SDK. Run `python3 tests/run.py --apworld toystory2.apworld` to also check the APWorld contract and test the command routes, Souls and Rex placements generated from that archive.
+On a POSIX host with Python 3.10+, a C++17 compiler, `ar` and zlib development headers and library, run `python3 tests/run.py`. The offline suite uses bundled fixtures and needs no game, room or Windows SDK. Run `python3 tests/run.py --apworld toystory2.apworld` to also check the APWorld contract, compile the route table generated from that archive and test Souls with its Rex placements.
 
 Add `--win32-tests` to the build command to run the Win32 tests: [INI parsing](tests/config.cpp), the [room worker](tests/network.cpp), [hook installation](tests/startup.cpp), the [command window](tests/video_panel.cpp), the [HUD font mask](tests/overlay_font.cpp) and [profile persistence](tests/state.cpp).
 
@@ -51,7 +51,7 @@ Add `--win32-tests` to the build command to run the Win32 tests: [INI parsing](t
    ```
 
 3. Host each ZIP with network logging, for example `"$ap/ArchipelagoServer" "$rooms/solo"/AP_*.zip --host 127.0.0.1 --log_network`. Connect to the solo room as `SoloBuzz` and to the mixed room as `Buzz`. The native client requests both slot data and the Toy Story 2 `DataPackage`; the server logs its replies as JSON arrays after `Outgoing message:`.
-4. In the fixture, set `solo` to `SoloBuzz`'s `Connected.slot_data`. For `mixed_changes`, keep only the top-level fields in `Buzz`'s `Connected.slot_data` that differ from `solo`, including their complete values. Save a Toy Story 2 `DataPackage` reply as `packets.json`: it contains the IDs the room actually registered. Run the suite, compare the checker's reconstructed catalog with that packet, and check the coin placements against the game's `data` directory:
+4. In the fixture, set `solo` to `SoloBuzz`'s `Connected.slot_data`. For `mixed_changes`, keep only the top-level fields in `Buzz`'s `Connected.slot_data` that differ from `solo`, including their complete values. Record the archive's version and SHA-256 and the Archipelago version in `generator`: that block names the archive that generated the fixture, so it changes only when the fixture is generated again. Save a Toy Story 2 `DataPackage` reply as `packets.json`: it contains the IDs the room actually registered. Run the suite, compare the checker's reconstructed catalog with that packet, and check the coin placements against the game's `data` directory:
 
    ```sh
    python3 tests/run.py --apworld toystory2.apworld

@@ -21,7 +21,21 @@ def arguments(call, constructor):
     return tuple(map(ast.literal_eval, call.args))
 
 
+def check_fields(archive, module, constructor, expected):
+    """Rows are read by position, here and in generate_coin_map.py and tests/contract.py."""
+    member = f"toystory2/{module}.py"
+    for node in ast.parse(archive.read(member), filename=member).body:
+        if isinstance(node, ast.ClassDef) and node.name == constructor:
+            fields = " ".join(field.target.id for field in node.body if isinstance(field, ast.AnnAssign))
+            if fields != expected:
+                raise ValueError(f"{module}.{constructor} has the fields {fields}. The tools read {expected} by position")
+            return
+    raise ValueError(f"Missing {module}.{constructor}")
+
+
 def routes(archive):
+    check_fields(archive, "logic_data", "Loc", "name level option idx addr group kind area logic easy hard insane misc souls")
+    check_fields(archive, "rex_spots", "RexSpot", "n area logic easy hard insane souls")
     names = ast.literal_eval(table(archive, "sheet_names", "SHEET_NAME"))
     prefix = ast.literal_eval(table(archive, "souls", "SOUL_PREFIX"))
     groups = table(archive, "souls", "GROUP_OPTION")

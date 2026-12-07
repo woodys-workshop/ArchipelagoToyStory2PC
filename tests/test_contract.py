@@ -1,8 +1,10 @@
+import ast
 import json
 import os
 import unittest
 
-from contract import HERE, assignments, check_packets, check_slot_data, read_modules, read_options, read_registry
+from contract import (HERE, REQUIRED, assignments, check_options, check_packets, check_slot_data, read_modules, read_options,
+                      read_registry)
 
 
 class RegistryTest(unittest.TestCase):
@@ -14,24 +16,38 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^DataPackage checksum:"):
             read_registry(modules, world)
 
-    @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
-    def test_option_schema_must_match_manifest_version(self):
-        modules, world, version = read_modules(os.environ["TS2_TEST_APWORLD"])
-        if version not in ("4.0.0", "4.0.1", "4.0.2"):
-            self.skipTest("requires Toy Story 2 4.0.0, 4.0.1 or 4.0.2")
-        other_version = "4.0.0" if version == "4.0.1" else "4.0.1"
-        with self.assertRaisesRegex(ValueError, "omit_souls option|declared YAML options"):
-            read_options(modules["options"], world, other_version)
-
 
 class SlotDataTest(unittest.TestCase):
+    def test_archive_must_write_what_the_client_reads(self):
+        skips = {"option_off": 0, "option_insane": 3}
+        check_options({"skips": skips}, REQUIRED)
+        with self.assertRaisesRegex(ValueError, "client requires: missing \\['quick_loads'\\]"):
+            check_options({"skips": skips}, REQUIRED - {"quick_loads"})
+        above, below, unknown_class = {**skips, "option_absurd": 4}, {**skips, "option_none": -1}, {}
+        for spec in (above, below, unknown_class):
+            with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, "skips: .* the client accepts 0 to 3"):
+                check_options({"skips": spec}, REQUIRED)
+
+    def test_literal_in_slot_data_must_lie_in_the_client_range(self):
+        options = ast.parse("class ToyStory2Options(PerGameCommonOptions):\n    skips: Skips\n")
+        world = """class ToyStory2World:
+    def fill_slot_data(self):
+        return {"on_screen_item_feed": %s, **{f"{c.key}_{suffix}": 0 for c in CATEGORIES for suffix in ("missions",)}}
+"""
+        read_options(options, ast.parse(world % "0").body[0])
+        for feed in ("4", "-1", "True"):
+            with self.subTest(feed=feed), self.assertRaisesRegex(ValueError, f"on_screen_item_feed: the archive writes {feed}"):
+                read_options(options, ast.parse(world % feed).body[0])
+
     def test_feed_mode_and_omitted_soul_names(self):
         items = {"Soul of Hamm", "Soul of Rex"}
         legacy = {"on_screen_item_feed": 0}
         check_slot_data(legacy, set(legacy), items)
         current = {"on_screen_item_feed": 3, "omit_souls": ["Hamm", "Rex"]}
         check_slot_data(current, set(current), items)
-        for changes in ({"on_screen_item_feed": 0}, {"on_screen_item_feed": 3.0}, {"omit_souls": "Hamm"},
+        with self.assertRaisesRegex(ValueError, "slot_data keys: missing \\['world_version'\\]; unexpected \\['omit_souls'\\]"):
+            check_slot_data(current, {"on_screen_item_feed", "world_version"}, items)
+        for changes in ({"on_screen_item_feed": 4}, {"on_screen_item_feed": 3.0}, {"omit_souls": "Hamm"},
                         {"omit_souls": ["Soul of Hamm"]}, {"omit_souls": ["Rex", "Hamm"]}, {"omit_souls": ["Rex", "Rex"]}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_slot_data(current | changes, set(current), items)

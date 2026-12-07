@@ -1,42 +1,36 @@
 from importlib import import_module
 from io import BytesIO
-import os
 from pathlib import Path
 import sys
 import unittest
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from apworld import open_apworld
 converter = import_module("convert-routes")
 
 
+def declaration(name, fields):
+    return f"class {name}(NamedTuple):\n" + "".join(f"    {field}: str\n" for field in fields.split())
+
+
 class VideoRoutesTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("TS2_TEST_APWORLD"), "requires --apworld")
-    def test_toy_barn_checkout_base_routes(self):
-        with open_apworld(os.environ["TS2_TEST_APWORLD"]) as (world, version):
-            if version not in ("4.0.0", "4.0.1", "4.0.2"):
-                self.skipTest("requires Toy Story 2 4.0.0, 4.0.1 or 4.0.2")
-            rules = {key: tiers[0] for key, _, level, _, tiers, _ in converter.routes(world) if level == "Al's Toy Barn"}
-        alternate = " or (Double Jump and Pole Vault and Rope Sliding)"
-        if version == "4.0.0":
-            alternate += " or (Ledge Grab and Pole Vault and Rope Sliding)"
-        gumball = "(Stomp and Double Jump and Rocket Boots)" + alternate
-        hay_bale = "(Stomp and Double Jump and Rocket Boots and Pole Vault)" + alternate
-        self.assertEqual(rules["Al's Toy Barn - Battery - Gumball Machine"], gumball)
-        for site, count, rule in (("SE Gumball Machines", 3, gumball), ("Hay Bale Ride", 5, hay_bale)):
-            for i in range(1, count + 1):
-                key = f"Al's Toy Barn - Coin - Checkout - {site} #{i}"
-                self.assertEqual(rules[key], rule, key)
+    def test_fields_read_by_position_must_keep_their_order(self):
+        with ZipFile(BytesIO(), "w") as world:
+            fields = "name level option idx addr group kind area logic hard easy insane misc souls"
+            world.writestr("toystory2/logic_data.py", declaration("Loc", fields))
+            with self.assertRaisesRegex(ValueError, f"logic_data.Loc has the fields {fields}"):
+                converter.header(world)
 
     def test_lookup_names_and_tier_order(self):
         with ZipFile(BytesIO(), "w") as world:
-            world.writestr("toystory2/logic_data.py", '''ALL_LOCATIONS: list = [
+            loc = declaration("Loc", "name level option idx addr group kind area logic easy hard insane misc souls")
+            world.writestr("toystory2/logic_data.py", loc + '''ALL_LOCATIONS: list = [
     Loc("Prize", "Barn", "Base AP", 0, None, "", "", "", "Jump", "", "Grab", "", "", "Soul of Chick"),
     Loc("Prize alias", "Barn", "Base AP", 0, None, "", "", "", "", "", "", "", ""),
     Loc("Unmapped", "Barn", "Base AP", 0, None, "", "", "", "", "", "", "", ""),
 ]''')
-            world.writestr("toystory2/rex_spots.py", '''REX_SPOTS: dict = {"Barn": [
+            rex_spot = declaration("RexSpot", "n area logic easy hard insane souls")
+            world.writestr("toystory2/rex_spots.py", rex_spot + '''REX_SPOTS: dict = {"Barn": [
     RexSpot(1, "Aisle", "Walk", "Push", "Jump", "Spin", "Soul of Rex and Soul of Lock"),
     RexSpot(2, "Aisle", "(always)", "", "", ""),
 ]}''')
