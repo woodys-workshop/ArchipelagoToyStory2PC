@@ -61,14 +61,14 @@ def read(path):
         with open_apworld(path) as (archive, _):
             members = {name.removeprefix("toystory2/"): archive.read(name) for name in archive.namelist()}
             routes = list(import_module("convert-routes").routes(archive))
-            rex = import_module("convert-rex").header(archive)
+            npcs = import_module("convert-npcs").header(archive)
         coins = world_rows(path)
     except (BadZipFile, KeyError, OSError, ValueError) as error:
-        stop(f"the tools cannot read {path}: {error}\n{UNCHANGED} If the options, the route table, the Rex placements or the "
+        stop(f"the tools cannot read {path}: {error}\n{UNCHANGED} If the options, the route table, the NPC placements or the "
              f"coin rows have another format, adapt the tool that reads them and the code that uses its output, {AGAIN}. "
              f"The tools then have to read {ARCHIVE.name} in the repository root as well.")
     return SimpleNamespace(version=version, options=option_lines(options, keys), members=members, routes=routes,
-                           rex=rex, coins=coins)
+                           npcs=npcs, coins=coins)
 
 
 def changed_lines(old, new):
@@ -103,8 +103,8 @@ def main():
     parser.add_argument("sdk", type=Path, metavar="SDK_DIR", help="x86 xwin SDK directory for build.py")
     parser.add_argument("--game-data", type=Path, metavar="DIR",
                         help="the game's data directory, to check src/coin_map.hpp against the coin rows and the levels")
-    parser.add_argument("--rex-tested", action="store_true",
-                        help="accept moved Rex hiding spots after a Hide 'n Seek test in the game")
+    parser.add_argument("--npcs-tested", action="store_true",
+                        help="accept changed NPC placements after an NPC Shuffle test in the game")
     args = parser.parse_args()
     path = args.apworld.resolve()
     for archive in (path, ARCHIVE):
@@ -129,12 +129,12 @@ def main():
     if not re.fullmatch(r"\d+\.\d+\.\d+", str(new.version)):
         stop(f"the APWorld's version is {new.version}. The client version and the release tag need MAJOR.MINOR.PATCH.\n"
              f"{UNCHANGED} For a build without a release, pass this archive to build.py with --apworld.")
-    if old.rex != new.rex:
-        if not args.rex_tested:
-            stop("Rex's hiding spots moved (REX_HIDE_DATA in docs/ts2.lua). The client takes them from the archive, so only "
-                 f"the game shows that he stands right.\n{UNCHANGED} Build with --apworld {path}, test Hide 'n Seek in the "
-                 f"game, {AGAIN} with --rex-tested.")
-        print("NOTE: Rex's hiding spots moved. --rex-tested states that Hide 'n Seek was tested with them")
+    if old.npcs != new.npcs:
+        if not args.npcs_tested:
+            stop("the NPC placements changed (REX_HIDE_DATA or TS2N_DATA in docs/ts2.lua). The client takes them from the "
+                 f"archive, so only the game shows that the NPCs stand right.\n{UNCHANGED} Build with --apworld {path}, test "
+                 f"NPC Shuffle in the game, {AGAIN} with --npcs-tested.")
+        print("NOTE: the NPC placements changed. --npcs-tested states that NPC Shuffle was tested with them")
     if args.game_data:
         run(f"the coin map check fails for the coin rows of this APWorld and the levels in {args.game_data}.\n{UNCHANGED} "
             "If the coin map differs, a coin would send another location: regenerate the map without --check, test the "

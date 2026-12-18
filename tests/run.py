@@ -41,7 +41,7 @@ def run_tests(work, cxx, apworld):
     units = ["permessage_deflate", "slot", "state", "commands", "missions", "skip_videos", "souls"]
     for unit in units:
         print(f"C++: src/{unit}.cpp", flush=True)
-        # The command test asserts the texts of the bundled routes. The souls test places Rex at the APWorld's spots.
+        # The command test asserts the texts of the bundled routes. The souls test places the NPCs at the APWorld's spots.
         include = work if apworld and unit == "souls" else TESTS / "fixtures"
         run(cxx, *flags, "-I", include, "-c", ROOT / "src" / (unit + ".cpp"), "-o", unit + ".o")
     run("ar", "rcs", "client.a", *(unit + ".o" for unit in units))
@@ -55,7 +55,7 @@ def run_tests(work, cxx, apworld):
         run(cxx, *flags, TESTS / (name + ".cpp"), "client.a", "-lz", "-o", work / name)
         run(work / name, TESTS / "fixtures/slot-data.json")
     if not apworld:
-        print("Supply --apworld PATH for the APWorld contract, its route table and the Souls/Rex checks.")
+        print("Supply --apworld PATH for the APWorld contract, its route table and the Souls/NPC checks.")
 
 
 def main():
@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"),
                         help="host GCC or Clang executable (default: $CXX or c++)")
     parser.add_argument("--apworld", type=Path,
-                        help="check the local APWorld's options, IDs and room fixtures, compile its routes and test its Souls/Rex placements")
+                        help="check the local APWorld's options, IDs and room fixtures, compile its routes and test its Souls/NPC placements")
     args = parser.parse_args()
     cxx = shutil.which(args.cxx)
     if not cxx:

@@ -41,7 +41,7 @@ struct Edit {
 char pickup_cap[2] = {14, 0};
 // Movesanity gates move starts. Ordinary jumps and moving on or releasing a pole use separate paths.
 enum Gate { Laser, LaserWindup, Spin, Stomp, Visor, DoubleJump, Pole, Vault, Rope, Ledge, Push, EnemyDamage,
-            BatteryCompare, BatteryLimit, TokenExit, LaserCharge, SpinCharge, FreezeJump, GateCount };
+            BatteryCompare, BatteryLimit, TokenExit, LaserCharge, SpinCharge, FreezeJump, PenthouseRace, GateCount };
 Edit gates[] = {
     {"Toy2::Buzz::TickGunFire", 0x2e1, "\x74\x11"sv, "\x74\x09"sv}, // Laser: no ammo: return; disc and grapple still fire
     {"Toy2::Buzz::TickGunFire", 0x57, "\x74\x30"sv, "\xeb\x30"sv}, // LaserWindup
@@ -61,6 +61,7 @@ Edit gates[] = {
     {"Toy2::Buzz::TickGunFire", 0x123, "\x83\xfa\x40\x7c\x0b"sv, "\x33\xd2\x90\xeb\x05"sv}, // LaserCharge: store zero hold; discs and green fire bypass this block.
     {"Toy2::Buzz::TickSpinHover", 0x12c, "\x83\xf8\x3c"sv, "\x33\xc0\x90"sv}, // SpinCharge: store zero charge; the quick spin has its own timer.
     {"Toy2::Buzz::UpdateJumpAndGravity", 0x60, "\x81\xe1\x00\x40\x00\x00"sv, "\x81\xe1\x00\x00\x00\x00"sv}, // FreezeJump: read even a buffered Jump as released.
+    {"Toy2::AlsPenthouse::Interactions", 0x94c, "\x74\x14"sv, "\xeb\x14"sv}, // PenthouseRace: keep the time outside sectors 1, 4 and 8.
 };
 static_assert(std::size(gates) == GateCount);
 
@@ -162,7 +163,7 @@ void __cdecl play_movie(int id, int background, int force) {
         if (trap) {
             next_trap_movie = id == 16 ? 12 : 0;
             force = 1;
-        } else if (world.ready && world.option("skip_cutscenes")) {
+        } else if (world.ready) {
             watched_movies()[id] = 1;
             return;
         }
@@ -565,10 +566,8 @@ void moves_committed(const World& saved) {
 }
 
 void moves_map_enter(World& state, int file) {
-    if (state.option("skip_cutscenes")) {
-        std::fill_n(watched_movies() + 1, 14, std::uint8_t{1});
-        watched_movies()[16] = 1; // Zurg's introduction; the final sequence is separate.
-    }
+    std::fill_n(watched_movies() + 1, 14, std::uint8_t{1});
+    watched_movies()[16] = 1; // Zurg's introduction; the final sequence is separate.
     // The map has no actor or sound bank. These effects expire; movies and health items wait.
     expire_effects(state, {Eject, NoTime, Whoa, Voices, Quip, Scare});
     visit = {};
@@ -699,6 +698,9 @@ void moves_frame(Game& game, World& state, bool after) {
     if (!after) {
         move_frame_active = true;
         visit.hide_spin = visit.hide_laser = visit.cooldown_meter = false;
+        // The game ends Bullseye's race when Buzz leaves the rooms around his home. A death skips the gates of update_moves.
+        gate(PenthouseRace, file == 11 && state.option("npc_shuffle") &&
+                            state.options.at("npc_spots").at("Al's Penthouse").at("race") != "race");
     }
     update_moves(game, state, file, after);
     record_vitals(game, state);

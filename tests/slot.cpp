@@ -96,15 +96,13 @@ void token_gate_cases(World linear) {
 void option_cases(World solo, const World& mixed) {
     test(solo);
     test(mixed);
-    auto legacy = solo;
-    legacy.options.erase("omit_souls");
-    changed(legacy, "/on_screen_item_feed", 0, {});
-    // Generator inputs that neither gameplay nor the active location rules read.
+    // Slot data that neither gameplay nor the active location rules read.
     const std::set<std::string> unread = {
         "pizza_planet_token_pool", "omit_airport_infiltration", "omit_elevator_hop", "coinsanity_checks_all_coins",
         "coin_total_per_level", "hamm_shop_price_pressure", "hamm_shop_price_spread", "combine_mission_pools",
-        "combined_mission_pool", "combined_missions_required", "filler_replaced_with_traps"};
-    for (const auto& [key, value] : legacy.options.items()) {
+        "combined_mission_pool", "combined_missions_required", "filler_replaced_with_traps", "rex_spots",
+        "keep_race_givers_home", "skip_cutscenes", "quick_loads", "remembered_shortcuts", "on_screen_item_feed", "omit_souls"};
+    for (const auto& [key, value] : solo.options.items()) {
         auto missing = solo;
         missing.options.erase(key);
         const bool read = !unread.count(key) && key.find("_trap_weight") == key.npos && key.find("_mission") == key.npos;
@@ -123,8 +121,27 @@ void option_cases(World solo, const World& mixed) {
     changed(mixed, "/coin_totals/Andy's House", 103, "coin_totals");
     changed(mixed, "/hamm_shop_prices/Andy's House", {1, 2}, "hamm_shop_prices");
     changed(mixed, "/hamm_shop_prices/Elevator Hop/1", 100, "hamm_shop_prices");
-    changed(mixed, "/rex_spots/Andy's House", 0, "rex_spots");
-    for (auto key : {"coin_totals", "hamm_shop_prices", "rex_spots"}) {
+    changed(mixed, "/rexsanity", 2, "rexsanity");
+    changed(mixed, "/npc_shuffle", 3, "npc_shuffle");
+    changed(mixed, "/npc_shuffle", 1, "npc_spots"); // Simple has no hiding spots.
+    // The mixed room's Andy's House: Hamm on rex5, Bo Peep at home, Mr. Potato Head on rex4 and Rex on rex3.
+    for (const Json& spot : {Json("mt"), Json("race"), Json("rex6"), Json(5)}) {
+        changed(mixed, "/npc_spots/Andy's House/hamm", spot, "npc_spots");
+    }
+    auto cast = mixed;
+    auto& placed = cast.options["npc_spots"][house];
+    placed.erase("potato");
+    test(cast, "npc_spots"); // Mr. Potato Head has no spot.
+    placed["race"] = "rex1";
+    test(cast, "npc_spots"); // No race giver of Andy's House moves.
+    auto more = mixed;
+    more.options["npc_spots"]["Bombs Away!"] = Json::object();
+    test(more, "npc_spots"); // Every entry is a checked level, so a reader may take them all.
+    auto simple = mixed;
+    simple.options["npc_shuffle"] = 1;
+    for (auto& level : simple.options["npc_spots"]) for (auto& [role, spot] : level.items()) spot = role;
+    test(simple); // A shuffle can leave everyone at home.
+    for (auto key : {"coin_totals", "hamm_shop_prices", "npc_spots"}) {
         auto partial = mixed;
         partial.options[key].erase("Al's Penthouse");
         test(partial, key);
@@ -148,7 +165,8 @@ void option_cases(World solo, const World& mixed) {
         {"starting_levels", {house, "Construction Yard", "Al's Toy Barn", "Elevator Hop", "Airport Infiltration"}},
         {"missing_toy_bundle_size", 5}, {"coinsanity_checks_bundle_size", 25}, {"coinsanity_received_bundle_size", 50},
         {"hamm_shop_price_pressure", 100}, {"hamm_shop_items", 6}, {"filler_replaced_with_traps", 100},
-        {"music_randomizer_mode", 3}, {"oops_all_bangers_song", 21}, {"skips", 3}, {"movesanity", 3}});
+        {"music_randomizer_mode", 3}, {"oops_all_bangers_song", 21}, {"skips", 3}, {"movesanity", 3},
+        {"racing_parts_bundle_size", 5}});
     test(solo); // The upper end of the gate, bundle, shop, music, skips and movesanity ranges.
     solo.options["coinsanity_checks_bundle_size"] = 0;
     solo.options["coinsanity_checks_all_coins"] = 1;
@@ -225,7 +243,7 @@ void id_cases(const World& solo, const World& mixed) {
     w = solo;
     w.options["rexsanity"] = 1;
     for (const auto& level : toy_levels) w.active_ids.insert(location(w, level.file, "Talk to Rex"));
-    test(w); // Normal Rexsanity has every Talk to Rex check and no hiding spots.
+    test(w); // Rexsanity has every Talk to Rex check.
 }
 } // namespace
 

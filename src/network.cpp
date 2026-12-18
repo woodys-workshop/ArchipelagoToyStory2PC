@@ -1,5 +1,6 @@
 #include "api.hpp"
 #include "missions.hpp"
+#include "npcs.hpp"
 #include "overlay.hpp"
 #include "save_binding.hpp"
 #include "skip_videos.hpp"
@@ -21,9 +22,9 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 constexpr char game[] = "Toy Story 2";
-constexpr char checksum[] = "ffbebed443a7b80c54fe0d51df80d62ddb1b5ba6";
+constexpr char checksum[] = "f524967cfbd3c5b9ac06e4c2a09f1b9419a3bdd2";
 // SHA-256 of the two sorted name/ID dictionaries (compact UTF-8 JSON, no groups).
-constexpr char catalog_hash[] = "6e6a38e0aef6fc23914fadc2dcbdb275a8ecd48e38009be1b8edbdd70b7c3f58";
+constexpr char catalog_hash[] = "e117db10dd8e2b7fbeabb84d753a48fd12bd148c12a29dfae51bf13f0035c3f2";
 constexpr int max_slots = 65535;
 
 std::condition_variable connection_changed;
@@ -125,7 +126,7 @@ struct Room {
     std::optional<size_t> bundled_history; // Historical prefix in the index-zero packet bundled with Connected.
     std::set<Id> checked_on_connect;
     // marker: the random ID that the first PC client of this slot stored in the room. It identifies the room instance.
-    std::string marker_key, coins_key, shortcuts_key, rex_hints_key, status_key, marker;
+    std::string marker_key, coins_key, shortcuts_key, boxes_key, rex_hints_key, status_key, marker;
     std::string feed_key;
     std::set<std::string> requested_games;
     std::map<std::string, std::map<Id, std::string>> foreign_items;
@@ -142,10 +143,11 @@ struct Room {
     std::deque<PrintMessage> waiting_messages;
     size_t foreign_names = 0;
     Json remote_coins = Json::object();
+    Json remote_boxes = Json::object();
     Json rex_hints = Json::object();
     int login_feed = -1, sent_feed = -1;
     std::optional<std::uint64_t> feed_query; // Menu revision at the outstanding Get.
-    int remote_shortcuts = 0;
+    int remote_shortcuts = 0, player_slots = 0;
     bool remote_goal = false, storage_read = false;
     double own_death = 0; // The room echoes this client's DeathLink.
     unsigned deaths = 0;
@@ -207,6 +209,7 @@ struct Room {
             const Id slot = decimal(id);
             require(slot > 0 && slot <= max_slots && games.emplace(static_cast<int>(slot), text(s.at("game"))).second,
                     "Invalid slot ID");
+            player_slots += number(s.at("type")) == 1;
             if (auto members = s.find("group_members"); members != s.end()) {
                 const auto& group = array(*members, max_slots);
                 if (std::find(group.begin(), group.end(), staged.slot) != group.end())
@@ -224,16 +227,14 @@ struct Room {
         const auto suffix = player + "_" + staged.seed;
         marker_key = "ts2_pc_room_" + suffix;
         status_key = "_read_client_status_" + player;
-        std::vector<std::string> keys{marker_key, status_key};
+        shortcuts_key = "ts2_shortcuts_" + suffix;
+        boxes_key = "ts2_boxes_" + suffix;
+        std::vector<std::string> keys{marker_key, status_key, shortcuts_key, boxes_key};
         if (staged.option("coin_wallet") || (staged.option("coinsanity") && staged.option("coinsanity_checks_bundle_size") != 1)) {
             coins_key = "ts2_coins_" + suffix;
             keys.push_back(coins_key);
         }
-        if (staged.option("remembered_shortcuts")) {
-            shortcuts_key = "ts2_shortcuts_" + suffix;
-            keys.push_back(shortcuts_key);
-        }
-        if (staged.option("rexsanity") == 2) {
+        if (staged.option("npc_shuffle")) {
             rex_hints_key = "ts2_rex_hints_" + player;
             keys.push_back(rex_hints_key);
         }
@@ -334,8 +335,9 @@ struct Room {
         if (!world.online || revision != item_feed_revision()) return;
         for (size_t i = previous; i < world.receipts.size(); ++i) {
             const auto& item = world.receipts[i];
-            const HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)},
-                               {" from "}, {player_name(item.player), HudColor::cyan}};
+            HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)}};
+            // The only player of a room knows the sender: that player or the server.
+            if (player_slots != 1) line.insert(line.end(), {{" from "}, {player_name(item.player), HudColor::cyan}});
             if (!queue_overlay(world, OverlayCategory::received, line)) break;
         }
     }
@@ -411,7 +413,8 @@ struct Room {
 
     void merge_storage(World& target) const {
         if (!coins_key.empty()) target.local["coins"].update(remote_coins);
-        if (!shortcuts_key.empty()) target.local["shortcuts"] = target.local.value("shortcuts", 0) | remote_shortcuts;
+        target.local["shortcuts"] = target.local.value("shortcuts", 0) | remote_shortcuts;
+        target.boxes.update(remote_boxes);
         if (!rex_hints.empty()) target.local["rex_hints"].update(rex_hints);
         if (!live) observe_feed(target, login_feed, false);
         target.finished |= remote_goal;
@@ -450,12 +453,14 @@ struct Room {
             if (value.is_null()) return;
             require(valid_coin_wallet(value), "Invalid Toy Story 2 room wallet");
             remote_coins.update(value);
-        } else if (!shortcuts_key.empty() && key == shortcuts_key) {
+        } else if (key == shortcuts_key) {
             remote_shortcuts |= value.is_null() ? 0 : static_cast<int>(number(value, 0, all_shortcuts));
+        } else if (key == boxes_key) {
+            if (value.is_object()) remote_boxes.update(value);
         } else if (!rex_hints_key.empty() && key == rex_hints_key && value.is_object()) {
-            // Universal Tracker treats a level key as revealed. The generated slot supplies its spot.
-            for (const auto& [level, spot] : staged.options.at("rex_spots").items()) {
-                if (value.contains(level)) rex_hints[level] = spot;
+            // Every client treats a level key as revealed. Its number is Rex's hiding spot in the level, or 0.
+            for (const auto& [level, spots] : staged.options.at("npc_spots").items()) {
+                if (value.contains(level)) rex_hints[level] = hiding_spot(spots.at("rex").get<std::string>());
             }
         } else if (!live && key == feed_key) {
             login_feed = in_range(value, 0, 3) ? value.get<int>() : -1;
@@ -489,7 +494,7 @@ struct Room {
                 require(keys.contains(marker_key) && keys.at(marker_key) == marker, "Room identity marker changed during play");
                 if (p.at("pc_heartbeat") == heartbeat_id) reply_due = {};
             } else if (!storage_read) {
-                for (const auto* key : {&marker_key, &status_key, &coins_key, &shortcuts_key, &rex_hints_key}) {
+                for (const auto* key : {&marker_key, &status_key, &coins_key, &shortcuts_key, &boxes_key, &rex_hints_key}) {
                     require(key->empty() || keys.contains(*key), "Incomplete AP room storage response");
                 }
                 storage_read = true;
@@ -786,6 +791,8 @@ struct Room {
             own_death = now;
             p = {{"cmd", "Bounce"}, {"tags", {"DeathLink"}},
                  {"data", {{"time", now}, {"source", config.player}, {"cause", "Buzz Lightyear has fallen!"}}}};
+        } else if (cmd == "Remember") {
+            p = set_value(boxes_key, Json::object(), "update", p.at("value"));
         }
         send(std::move(p));
     }
@@ -839,14 +846,12 @@ struct Room {
         }
         const auto& local = saved.local;
         if (!coins_key.empty() && local.contains("coins")) send_missing(coins_key, local.at("coins"), remote_coins, coin_retry, now);
-        if (!shortcuts_key.empty()) {
-            const int mask = local.value("shortcuts", 0);
-            const int missing = mask & ~remote_shortcuts;
-            if (missing && ((missing & ~sent_shortcuts) || now >= shortcut_retry)) {
-                send(set_value(shortcuts_key, 0, "or", mask));
-                sent_shortcuts = mask;
-                shortcut_retry = Clock::now() + 5s;
-            }
+        const int mask = local.value("shortcuts", 0);
+        const int missing = mask & ~remote_shortcuts;
+        if (missing && ((missing & ~sent_shortcuts) || now >= shortcut_retry)) {
+            send(set_value(shortcuts_key, 0, "or", mask));
+            sent_shortcuts = mask;
+            shortcut_retry = Clock::now() + 5s;
         }
         if (!rex_hints_key.empty() && local.contains("rex_hints")) send_missing(rex_hints_key, local.at("rex_hints"), rex_hints, rex_retry, now);
         std::vector<Json> queued;

@@ -9,7 +9,6 @@ World world;
 std::mutex world_mutex;
 static bool bound = true;
 bool save_binding_ready() { return bound; }
-int World::option(std::string_view key) const { return options.value(std::string(key), 0); }
 static int file = 1, texture = 75, flushes = 0;
 static int software = 0, hints_frames = 0, hints_closes = 0;
 static std::uint32_t pixels[256 * 256];
@@ -351,7 +350,6 @@ static void feed_selection() {
     notices = {};
     world.ready = true;
     world.local = Json::object();
-    world.options["on_screen_item_feed"] = 0;
 
     const auto original_revision = item_feed_revision();
     const char* status[] = {"off", "sent", "received", "both"};
@@ -380,13 +378,12 @@ static void feed_selection() {
     assert(item_feed_revision() == original_revision + 4);
 
     world.local = Json::object();
-    world.options["on_screen_item_feed"] = 2;
     for (const Json& invalid : {Json(-1), Json(4), Json(1.5), Json(true), Json("2"), Json(nullptr),
                                 Json(std::numeric_limits<std::uint64_t>::max())}) {
-        world.local["feed_mode"] = invalid;
-        post(OverlayCategory::sent, "ignored");
-        post(OverlayCategory::received, "slot default");
-        step("slotdefault");
+        world.local["feed_mode"] = invalid; // Counts as no choice: Both.
+        post(OverlayCategory::sent, "Sent");
+        post(OverlayCategory::received, "Got");
+        step("sentgot");
         items = {};
     }
     world.local = {{"feed_mode", 3}};
@@ -489,7 +486,7 @@ int check() {
         items = {};
         notices = {};
         world.ready = true;
-        world.options["on_screen_item_feed"] = mode;
+        world.local["feed_mode"] = mode;
         post(OverlayCategory::sent, "SENT");
         post(OverlayCategory::received, "Got!");
         step(feed[mode]);
@@ -545,7 +542,6 @@ int check() {
     items.front().until = Clock::now() - 1s;
     step("");
     feed_selection();
-    world.options["on_screen_item_feed"] = 3;
     const HudColor colors[] = {HudColor::cyan, HudColor::lime, HudColor::magenta, HudColor::lime,
                                HudColor::red, HudColor::red, HudColor::red, HudColor::red};
     items = notices = {};

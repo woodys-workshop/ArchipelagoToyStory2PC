@@ -30,7 +30,8 @@ std::array<std::string, 4> csv = {
              "https://media.example/boss,Defeat Bomb's Away! - Reward 1\n"
              "https://media.example/rex1,Talk to Rex - Andy's House - Hiding Spot 1\n"
              "https://media.example/rex2,Talk to Rex - Andy's House - Hiding Spot 2\n"
-             "https://media.example/penthouse-rex,Talk to Rex - Al's Penthouse - Hiding Spot 2\n",
+             "https://media.example/penthouse-rex,Talk to Rex - Al's Penthouse - Hiding Spot 2\n"
+             "https://media.example/penthouse-race,Race Token - Al's Penthouse - Hamm's Spot\n",
     header + "https://media.example/chick,Chick (Shipping Boxes) - Al's Toy Barn,Hover boots only\n"
              "https://media.example/zip1,Alleys and Gullies - Floor 3 Windowsills - 2nd Zipline #1 - Coin\n"
              "https://media.example/zip3,Alleys and Gullies - Floor 3 Windowsills - 2nd Zipline #3 - Coin\n",
@@ -212,7 +213,7 @@ void test_videos() {
     std::vector<std::string> links;
     auto run = [&](std::string_view text) { return client_command(state, text, links); };
     const auto help = run("/help");
-    for (auto cmd : {"/explain", "/skipvideos", "/missions", "/hint_rex", "/coinlog", "/speedup", "/jumpscare"})
+    for (auto cmd : {"/explain", "/skipvideos", "/missions", "/hint_npcs", "/coinlog", "/speedup", "/shortcuts", "/jumpscare"})
         assert(has(help, cmd) && has(logs, cmd));
 
     {
@@ -234,7 +235,9 @@ void test_videos() {
     assert(has(run("/skipvideos Andy's H"), "Hard (not in logic)") && !has(run("/skipvideos ah"), "/saved"));
     state.ready = state.online = true;
     state.current_file = 6;
-    state.options = {{"skips", 1}, {"rexsanity", 2}, {"rex_spots", {{"Andy's House", 2}, {"Al's Penthouse", 2}}},
+    state.options = {{"skips", 1}, {"npc_shuffle", 2},
+                     {"npc_spots", {{"Andy's House", {{"hamm", "hamm"}, {"mt", "mt"}, {"potato", "potato"}, {"rex", "rex2"}}},
+                                    {"Al's Penthouse", {{"hamm", "race"}, {"mt", "mt"}, {"rex", "rex2"}, {"race", "hamm"}}}}},
                      {"npc_souls", 1}, {"missing_toy_souls", 0}, {"lock_souls", 1},
                      {"starting_levels", {"Andy's House"}}, {"final_showdown_token_gate", 20},
                      {"hamm_shop_prices", {{"Andy's House", {17}}}},
@@ -244,8 +247,8 @@ void test_videos() {
                        {"Al's Toy Barn - Chick - Shipping Boxes", 6}, {"Al's Toy Barn - Coin - Shipping - Tall Stack near Battery", 7},
                        {"Al's Toy Barn - Coin - Shipping - Tallest Stack near Chick", 8}, {"Al's Penthouse - Talk to Rex", 9},
                        {"Andy's House - Star Command Mission - Race Token", 10}, {"Andy's House - Give Potato Head His Ear", 11},
-                       {"Construction Yard - Coin - SW Area - Above Cinderblock", 12}};
-    state.active_ids = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; // The mission's underlying race check is inactive.
+                       {"Construction Yard - Coin - SW Area - Above Cinderblock", 12}, {"Al's Penthouse - Race Token", 13}};
+    state.active_ids = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}; // The mission's underlying race check is inactive.
     assert(has(run("/skipvideos"), "Bombs Away! - Defeat Reward 1 -- Base") && has(run("/skipvideos Ba"), "/boss"));
     auto house = run("/skipvideos AH");
     assert(has(house, "[video A] https://media.example/race") && has(house, "[video B] https://media.example/race2"));
@@ -253,14 +256,25 @@ void test_videos() {
     assert(!has(house, "javascript:") && !has(house, "file:") && !has(house, "insecure"));
     assert(has(house, "Hiding Spot 1 (Crib)") && has(house, "Hiding Spot 2 (Attic)"));
     auto unhinted = run("/explain AH Talk to Rex");
-    assert(has(unhinted, "/hint_rex") && !has(unhinted, "/rex2") && !has(unhinted, "Attic") && !has(unhinted, "spot 2") && links.empty());
+    assert(has(unhinted, "Speak to Rex.\nRex has moved. To reveal where this level's NPCs are, use /hint_npcs Andy's House."));
+    assert(!has(unhinted, "/rex2") && !has(unhinted, "Attic") && !has(unhinted, "Spot 2") && links.empty());
     assert(once(unhinted, "Soul of Rex: missing."));
     state.inventory["Soul of Rex"] = 1;
     auto penthouse = run("/explain AP Talk to Rex");
     assert(once(penthouse, "Soul of Rex: received.") && has(penthouse, "Soul of Lock: missing."));
-    assert(!has(penthouse, "Bathroom") && !has(penthouse, "spot 2") && !has(penthouse, "/penthouse-rex") && links.empty());
+    assert(!has(penthouse, "Bathroom") && !has(penthouse, "Spot 2") && !has(penthouse, "/penthouse-rex") && links.empty());
+    // A moved race giver needs his own soul, the lock on the way to Hamm's spot and the route of his race from there.
+    auto race = run("/explain AP Race Token");
+    assert(has(race, "Bullseye has moved.") && once(race, "Soul of Bullseye: missing.") && has(race, "Soul of Lock: missing."));
+    assert(has(race, "Base route: Laser and Stomp and Double Jump and Ledge Grab\nEasy skip: Double Jump and Ledge Grab and Stomp\n"));
+    assert(!has(race, "Soul of Hamm") && !has(race, "Hamm's Spot") && !has(race, "/penthouse-race") && !has(race, "Horseshoe"));
+    state.options["racing_parts_sanity"] = 1;
+    state.inventory["Horseshoe"] = 3;
+    assert(has(run("/explain AP Race Token"), "Horseshoe: 3/5 received."));
+    state.options["racing_parts_bundle_size"] = 5;
+    assert(has(run("/explain AP Race Token"), "5 Horseshoes: 0/1 received.") && !has(run("/explain AP Race Token"), "Wrench") && !has(run("/explain AP Talk to Rex"), "Horseshoe"));
     state.options["lock_souls"] = 0;
-    assert(!has(run("/explain AP Talk to Rex"), "Soul of Lock"));
+    assert(!has(run("/explain AP Talk to Rex"), "Soul of Lock") && !has(run("/explain AP Race Token"), "Soul of Lock"));
     assert(has(run("/explain AH Race Token"), "No active"));
     auto mission = run("/explain AH Star Command Mission - Race Token");
     assert(has(mission, "Star Command Mission: Race Token.") && has(mission, "/race2") && !has(mission, "Easy skip"));
@@ -290,12 +304,36 @@ void test_videos() {
     assert(has(chick_stack, "Base route: Double Jump and Hover Boots\nEasy skip: Hover Boots and Ledge Grab\n") && !has(chick_stack, "Soul of Chick"));
     assert(has(run("/explain ATB Chick - Shipping Boxes"), "Level: locked.") && state.outgoing.empty());
     assert(has(run("/explain goal"), "0/20") && !has(run("/explain goal"), "[video"));
-    assert(has(run("/hint_rex AH"), "Attic") && state.outgoing.empty());
-    assert(has(run("/explain AH Talk to Rex"), "/rex2") && !has(run("/explain AH Talk to Rex"), "/rex1"));
+    assert(has(run("/hint_npcs"), "Usage") && has(run("/hint_npcs Bombs Away!"), "Usage") && !state.local.contains("rex_hints"));
+    assert(run("/hint_npcs AH") == "Andy's House:\nHamm: Hamm's Spot\nBo Peep: Bo Peep's Spot\n"
+                                   "Mr. Potato Head: Mr. Potato Head's Spot\nRex: Rex Hiding Spot 2 (Attic)");
+    auto hinted = run("/explain AH Talk to Rex");
+    assert(has(hinted, "Rex is at Rex Hiding Spot 2 (Attic).") && has(hinted, "/rex2") && !has(hinted, "/rex1"));
+    assert(!has(run("/explain AP Talk to Rex"), "Bathroom")); // Each level has its own hint.
+    assert(run("/hint_rex ap") == "Al's Penthouse:\nHamm: Bullseye's Spot\nJessie: Jessie's Spot\n"
+                                  "Rex: Rex Hiding Spot 2 (Bathroom)\nBullseye: Hamm's Spot");
+    assert(has(run("/explain AP Race Token"), "Bullseye is at Hamm's Spot.") && has(run("/explain AP Race Token"), "/penthouse-race"));
+    assert(has(run("/explain AP Talk to Rex"), "/penthouse-rex") && has(run("/skipvideos AP"), "Al's Penthouse - Race Token - hamm (Hamm's Spot) -- Base:"));
+    // Hamm and Bo Peep on each other's spots: each needs the route to that spot and only his or her own soul.
+    state.options["npc_spots"]["Andy's House"] = {{"hamm", "mt"}, {"mt", "hamm"}, {"potato", "potato"}, {"rex", "rex"}};
+    auto moved_shop = run("/explain AH Hamm's Shop - Slot 1");
+    assert(has(moved_shop, "17 coins") && has(moved_shop, "Hamm is at Bo Peep's Spot.") && once(moved_shop, "Soul of Hamm: missing."));
+    assert(has(moved_shop, "Base route: Pole Climb or (Double Jump and Ledge Grab)") && !has(moved_shop, "Soul of Bo Peep") && !has(moved_shop, "/hamm"));
+    auto moved_toys = run("/explain AH Missing Toys Token");
+    assert(has(moved_toys, "Bo Peep is at Hamm's Spot.") && has(moved_toys, "/hamm") && !has(moved_toys, "Soul of Hamm"));
+    assert(once(moved_toys, "Soul of Bo Peep: missing.") && !has(run("/explain AH Talk to Rex"), "Rex is at"));
+    assert(has(run("/hint_npcs ah"), "Hamm: Bo Peep's Spot\nBo Peep: Hamm's Spot") && has(run("/hint_npcs ah"), "Rex: Rex's Spot"));
+    assert((state.local.at("rex_hints") == Json{{"Andy's House", 0}, {"Al's Penthouse", 2}}) && state.outgoing.empty());
+    // Simple shuffle keeps nothing secret.
+    state.local.erase("rex_hints");
+    state.options["npc_shuffle"] = 1;
+    assert(has(run("/explain AH Missing Toys Token"), "Bo Peep is at Hamm's Spot.") && has(run("/explain AH Missing Toys Token"), "/hamm"));
     state.options["skips"] = 0;
     assert(!has(run("/explain ATB Chick - Shipping Boxes"), "Easy skip"));
     state.online = false;
-    assert(has(run("/hint_rex AH"), "offline") && has(run("/skipvideos"), "/boss"));
+    assert(has(run("/hint_npcs AH"), "offline") && !state.local.contains("rex_hints") && has(run("/skipvideos"), "/boss"));
+    state.options["npc_shuffle"] = 0;
+    assert(has(run("/hint_npcs AH"), "NPC Shuffle is off") && !has(run("/explain AH Missing Toys Token"), "Bo Peep is at"));
 
     auto good = Json::parse(std::ifstream(path));
     csv[0] = header; // A later invalid tab cannot replace even the first tab of the good copy.
@@ -319,7 +357,7 @@ void test_videos() {
                      "https:///path", "https://host\\x", "https://user@host", "https://host/a\"b", "https://host:99999", "https://host/a\tb"})
         assert(!skip_videos::valid_url(url));
     assert(skip_videos::valid_url("https://media.example:8443/v?id=a&start=4#clip"));
-    assert(skip_videos::rex_spot_area("Slime Time", 1).empty() && skip_videos::rex_spot_area("Andy's House", 6).empty());
+    assert(skip_videos::npc("Slime Time - Talk to Rex").empty() && skip_videos::npc("Andy's House - Talk to Rex") == "Rex");
 }
 
 int main() {
@@ -364,6 +402,10 @@ int main() {
     assert(has(run("/received --page 3"), "out of range"));
     assert(has(run("/received --page 99999999999999999999999999999"), "positive"));
     assert(has(run("/received --page 0"), "positive") && has(run("/received --page"), "positive"));
+    assert(quick_loads_enabled(state) && has(run("/speedup"), "Quick Loads off") && !quick_loads_enabled(state));
+    assert(has(run("/speedup on"), "Quick Loads on") && quick_loads_enabled(state)); // On unless /speedup turned it off.
+    assert(has(run("/shortcuts"), "Remembered Shortcuts off") && state.local.at("shortcuts_off") == true);
+    assert(has(run("/shortcuts ON"), "Remembered Shortcuts on") && !state.local.contains("shortcuts_off") && has(run("/shortcuts 2"), "Usage"));
     assert(state.outgoing.empty());
 
     assert(has(run("/ready"), "Readied") && has(run("/ready"), "Unreadied"));

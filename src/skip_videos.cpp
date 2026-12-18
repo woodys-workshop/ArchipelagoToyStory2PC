@@ -14,7 +14,7 @@ namespace ap::skip_videos {
 namespace {
 struct RequiredSoul { const char *item, *option; };
 struct VideoRoute {
-    const char *key, *sheet_name, *level, *area; // The area names a Rex hiding spot.
+    const char *key, *sheet_name, *level, *area; // The area names a Rex hiding spot or the spot of a moved race giver.
     const char* rules[4]; // Base, Easy, Hard, Insane
     std::initializer_list<RequiredSoul> souls;
 };
@@ -219,6 +219,13 @@ bool matches_location(std::string_view key, std::string_view name) {
     registered.replace(paren, 2, " - ");
     return name == registered;
 }
+
+const VideoRoute* find_route(std::string_view location) {
+    auto row = std::find_if(std::begin(video_routes), std::end(video_routes), [&](const VideoRoute& route) {
+        return matches_location(route.key, location);
+    });
+    return row == std::end(video_routes) ? nullptr : row;
+}
 } // namespace
 
 void load_cache(const std::filesystem::path& directory) {
@@ -261,23 +268,29 @@ std::string refresh(bool manual) {
     return "Downloading the skip-video sheet...";
 }
 
-std::string rex_spot_area(std::string_view level, int spot) {
-    const auto key = std::string(level) + " - Talk to Rex - Hiding Spot " + std::to_string(spot);
-    for (const auto& route : video_routes) if (key == route.key) return route.area;
-    return {};
+std::string npc(std::string_view check) {
+    const auto row = find_route(check);
+    return row && row->souls.size() ? row->souls.begin()->item + sizeof("Soul of ") - 1 : "";
 }
 
-std::string explain(const World& state, std::string_view location, bool show_media, std::vector<std::string>& links) {
+std::string place(std::string_view route) {
+    const auto row = find_route(route);
+    if (row && *row->area) return std::string("Rex Hiding Spot ") + route.back() + " (" + row->area + ')';
+    return npc(route) + "'s Spot";
+}
+
+std::string explain(const World& state, std::string_view location, std::string_view home, std::string_view spot,
+                    bool show_media, std::vector<std::string>& links) {
     const int skips = state.option("skips");
-    auto row = std::find_if(std::begin(video_routes), std::end(video_routes), [&](const VideoRoute& route) {
-        return matches_location(route.key, location);
-    });
-    if (row == std::end(video_routes)) return {};
+    const auto row = find_route(location), own = find_route(home), way = find_route(spot);
+    if (!row || !own || !way) return {};
     auto data = snapshot();
     std::ostringstream out;
-    for (const auto& soul : row->souls) {
+    const auto print = [&](const RequiredSoul& soul) {
         if (state.option(soul.option)) out << '\n' << soul.item << ": " << (state.count(soul.item) ? "received." : "missing.");
-    }
+    };
+    if (own->souls.size()) print(*own->souls.begin());
+    for (size_t i = 1; i < way->souls.size(); ++i) print(way->souls.begin()[i]);
     for (int tier = 0; tier <= skips; ++tier) {
         const std::string_view rule = row->rules[tier];
         if (tier && rule.empty()) continue;

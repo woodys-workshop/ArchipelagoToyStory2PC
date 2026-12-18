@@ -5,12 +5,13 @@ namespace {
 struct Level {
     const char* name;
     int physical_coins;
+    bool potato = false, race = false; // NPC Shuffle moves a Mr. Potato Head or a race giver in this level.
 };
 
 constexpr Level levels[] = {
-    {"Andy's House", 93}, {"Andy's Neighborhood", 99}, {"Construction Yard", 72}, {"Alleys and Gullies", 103},
-    {"Al's Toy Barn", 71}, {"Al's Space Land", 89}, {"Elevator Hop", 63}, {"Al's Penthouse", 72},
-    {"Airport Infiltration", 72}, {"Tarmac Trouble", 88},
+    {"Andy's House", 93, true}, {"Andy's Neighborhood", 99}, {"Construction Yard", 72, true, true},
+    {"Alleys and Gullies", 103, false, true}, {"Al's Toy Barn", 71, true}, {"Al's Space Land", 89}, {"Elevator Hop", 63, true},
+    {"Al's Penthouse", 72, false, true}, {"Airport Infiltration", 72, true, true}, {"Tarmac Trouble", 88},
 };
 
 const Level* find_level(const Json& name) {
@@ -40,11 +41,11 @@ constexpr Range numbers[] = {
     {"coinsanity_received_bundle_size", 1, 50}, {"hamm_checks", 0, 2}, {"hamm_shop_items", 1, 6},
     {"hamm_shop_hints"}, {"coin_wallet"},
     {"missing_toy_bundle_size", 1, 5}, {"missing_toy_reward_hint"}, {"potato_head_reward_hint"},
-    {"lifesanity"}, {"batterysanity"}, {"green_laser_sanity"}, {"rexsanity", 0, 2}, {"hint_block_sanity"},
+    {"lifesanity"}, {"batterysanity"}, {"green_laser_sanity"}, {"rexsanity"}, {"hint_block_sanity"},
+    {"npc_shuffle", 0, 2}, {"racing_parts_sanity"}, {"racing_parts_bundle_size", 1, 5}, {"race_giver_reward_hint"},
     {"npc_souls"}, {"missing_toy_souls"}, {"enemy_souls"}, {"lock_souls"}, {"miniboss_souls"},
     {"boss_souls"}, {"require_final_showdown_souls"}, {"require_woody_jessie_souls", 0, 3},
-    {"skip_cutscenes"}, {"quick_loads"}, {"disc_launcher_fill_pockets"}, {"remembered_shortcuts"},
-    {"quieter_jump_scare"}, {"on_screen_item_feed", 0, 3}, {"disable_falling_animation"},
+    {"disc_launcher_fill_pockets"}, {"quieter_jump_scare"}, {"disable_falling_animation"},
     {"start_every_level_with_full_health"}, {"never_game_over"}, {"easier_battery_placement", 0, 3},
     {"music_randomizer_mode", 0, 3}, {"oops_all_bangers_song", 0, 21}, {"skip_song"},
     {"death_link"}, {"progressive_battery_capacity"}, {"extra_battery_capacity"},
@@ -60,7 +61,7 @@ bool fields(const Json& o, std::string& reason) {
     for (auto key : {"starting_levels", "missions", "music_normal_map"}) {
         if (!o.contains(key) || !o.at(key).is_array()) return refuse(reason, std::string(key) + " must be an array");
     }
-    for (auto key : {"coin_totals", "hamm_shop_prices", "rex_spots", "mission_required"}) {
+    for (auto key : {"coin_totals", "hamm_shop_prices", "npc_spots", "mission_required"}) {
         if (!o.contains(key) || !o.at(key).is_object()) return refuse(reason, std::string(key) + " must be an object");
     }
     for (const auto& name : o.at("starting_levels")) {
@@ -69,11 +70,25 @@ bool fields(const Json& o, std::string& reason) {
     return true;
 }
 
+// Every NPC of the level has a spot of its own: the home of one of them or, in Hide N Seek, a hiding spot of Rex.
+bool npc_placement(const Json& o, const Level& level) {
+    std::set<std::string> roles{"hamm", "mt", "rex"};
+    if (level.potato) roles.insert("potato");
+    if (level.race) roles.insert("race");
+    auto spots = roles;
+    if (o.at("npc_shuffle") == 2) spots.insert({"rex1", "rex2", "rex3", "rex4", "rex5"});
+    const auto placed = o.at("npc_spots").value(level.name, Json());
+    if (!placed.is_object() || placed.size() != roles.size()) return false;
+    for (const auto& [role, spot] : placed.items()) {
+        if (!roles.count(role) || !spot.is_string() || !spots.erase(spot.get<std::string>())) return false;
+    }
+    return true;
+}
+
 bool level_tables(const Json& o, std::string& reason) {
     const auto& totals = o.at("coin_totals");
     const auto& prices = o.at("hamm_shop_prices");
-    const auto& spots = o.at("rex_spots");
-    bool shops = o.at("hamm_checks") == 2, hiding = o.at("rexsanity") == 2;
+    bool shops = o.at("hamm_checks") == 2, shuffle = o.at("npc_shuffle") != 0;
     for (const auto& level : levels) {
         auto total = totals.find(level.name);
         if (total == totals.end() || !in_range(*total, 1, 99)) {
@@ -88,13 +103,11 @@ bool level_tables(const Json& o, std::string& reason) {
                 if (!in_range(price, 1, 99)) return refuse(reason, std::string("hamm_shop_prices: invalid price for ") + level.name);
             }
         }
-        if (hiding) {
-            auto spot = spots.find(level.name);
-            if (spot == spots.end() || !in_range(*spot, 1, 5)) {
-                return refuse(reason, std::string("rex_spots: expected a hiding spot from 1 to 5 for ") + level.name);
-            }
+        if (shuffle && !npc_placement(o, level)) {
+            return refuse(reason, std::string("npc_spots: expected a spot of its own for every NPC of ") + level.name);
         }
     }
+    if (shuffle && o.at("npc_spots").size() != std::size(levels)) return refuse(reason, "npc_spots: expected the ten regular levels only");
     return true;
 }
 
@@ -124,7 +137,7 @@ bool missions(const World& w, std::set<Id>& star_ids, std::string& reason) {
         if (target == w.locations.end() || target->second != id || !w.active_ids.count(id) || !star_ids.insert(id).second) {
             return refuse(reason, "missions: inactive or duplicate star location " + star);
         }
-        // /explain reads the price and the Rex spot of the star's level for the check.
+        // /explain reads the price and the NPC spots of the star's level for the check.
         const auto check = w.locations.find(m[2].get_ref<const std::string&>());
         const auto level = m[1].get<std::string>() + " - ";
         if (check == w.locations.end() || !w.active_ids.count(check->second) || check->first.find(level) != 0 || star.find(level) != 0) {

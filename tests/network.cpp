@@ -299,7 +299,6 @@ void sent_text() {
                         {{"text", " ("}}, {{"type", "location_id"}, {"player", 1}, {"text", "9"}}, {{"text", ")"}}}}};
     Json plain = send;
     plain["data"] = {{{"text", "Custom server message"}}};
-    world.options["on_screen_item_feed"] = 3;
     for (int mode : {0, 2}) {
         world.local["feed_mode"] = mode;
         recording::last_log.clear();
@@ -670,6 +669,8 @@ void handshake(const Config& config, Json options) {
     options["race_missions"] = options["race_mission_pool"] = options["race_missions_required"] = 1;
     options["missions"] = {{"race", "Andy's House", "Andy's House - Race Token", star_name, 0, star}};
     options["mission_required"] = {{"race", 1}};
+    options["npc_shuffle"] = 2;
+    const std::string hints_key = "ts2_rex_hints_0_1";
     const Json reward{{"item", life}, {"location", race}, {"player", 1}, {"flags", 0}};
     const Json gift{{"item", life}, {"location", -1}, {"player", 0}, {"flags", 0}};
     const Json one{{"cmd", "ReceivedItems"}, {"index", 0}, {"items", {reward}}};
@@ -677,7 +678,7 @@ void handshake(const Config& config, Json options) {
         return Json{{"cmd", "ReceivedItems"}, {"index", index}, {"items", Json::array_t(count, gift)}};
     };
     net::RecordingSocket socket({});
-    auto connect = [&](Room& room, bool checked, std::initializer_list<Json> following = {}) {
+    auto connect = [&](Room& room, bool checked, std::initializer_list<Json> following = {}, int peer_type = 1) {
         room.packet({{"cmd", "RoomInfo"}, {"games", {game}}, {"datapackage_checksums", {{game, checksum}}},
                      {"seed_name", options.at("seed_name")}, {"password", false}});
         room.catalog = true;
@@ -686,7 +687,7 @@ void handshake(const Config& config, Json options) {
         const Json player{{"team", 0}, {"slot", 1}, {"name", config.player}, {"alias", config.player}};
         const Json peer{{"team", 0}, {"slot", 2}, {"name", "Peer"}, {"alias", "Peer"}};
         const Json slot{{"game", game}, {"name", config.player}, {"type", 1}};
-        const Json slots{{"1", slot}, {"2", {{"game", "Other Game"}, {"name", "Peer"}, {"type", 1}}}};
+        const Json slots{{"1", slot}, {"2", {{"game", "Other Game"}, {"name", "Peer"}, {"type", peer_type}}}};
         Json reply = Json::array({{{"cmd", "Connected"}, {"team", 0}, {"slot", 1}, {"players", {player, peer}}, {"slot_info", slots},
                                    {"slot_data", options}, {"checked_locations", checked ? Json::array({race}) : Json::array()},
                                    {"missing_locations", checked ? Json::array({hidden, star}) : Json::array({race, hidden, star})}}});
@@ -700,6 +701,9 @@ void handshake(const Config& config, Json options) {
         const auto& notified = requests[0].at("keys");
         assert(std::count(notified.begin(), notified.end(), room.feed_key) == 0);
         assert(std::count(notified.begin(), notified.end(), peer_key) == 0);
+        assert(std::count(notified.begin(), notified.end(), hints_key) == 1);
+        assert(std::count(notified.begin(), notified.end(), room.shortcuts_key) == 1);
+        assert(std::count(notified.begin(), notified.end(), room.boxes_key) == 1);
         auto storage = login_storage(room, marker, std::move(feed));
         assert(!storage.at("keys").contains(peer_key));
         const auto writes = socket.sent.size();
@@ -737,10 +741,21 @@ void handshake(const Config& config, Json options) {
         room.packet(feed_read_reply(room, nullptr));
         assert(socket.sent == Json::array({Json::array({set_value(room.feed_key, 3, "replace", 0, true)})}));
     });
+    cold_login(installation(config, "npc-hints"), gifts(0, 1), nullptr, [&](Room& room) {
+        // A level that another client hinted is revealed here, whatever number that client stored. A hint given here is sent once.
+        room.packet({{"cmd", "SetReply"}, {"key", hints_key}, {"value", {{"Andy's House", 0}, {"Elsewhere", 1}}}});
+        assert((world.local.at("rex_hints") == Json{{"Andy's House", 3}}));
+        world.local["rex_hints"]["Al's Penthouse"] = 0;
+        for (const Json& sent : {Json::array({Json::array({set_value(hints_key, Json::object(), "update", {{"Al's Penthouse", 0}})})}), Json::array()}) {
+            socket.sent.clear();
+            checkpoint(room.config);
+            room.tick();
+            assert(socket.sent == sent);
+            room.packet({{"cmd", "SetReply"}, {"key", hints_key}, {"value", {{"Andy's House", 0}, {"Al's Penthouse", 0}}}});
+        }
+    });
 
     world = {};
-    options.erase("omit_souls"); // A 4.0.0 slot keeps its generated feed mode and journal identity.
-    options["on_screen_item_feed"] = 2;
     Room first{config, socket, client_id};
     connect(first, false); // Stock omits ReceivedItems for an empty starting inventory.
     first.packet({{"cmd", "RoomUpdate"}, {"checked_locations", {race}}});
@@ -754,6 +769,14 @@ void handshake(const Config& config, Json options) {
     }
     assert(world.count("1 Life") == 1 && claims() == 0);
     room_preferences(first);
+    // Remembered boxes and level shortcuts: the room's entries merge into the world, a change goes out as one update.
+    first.packet({{"cmd", "SetReply"}, {"key", first.boxes_key}, {"value", {{"s0", 1}, {"b3", {1, 5, 6, 7, 8}}}}});
+    first.packet({{"cmd", "SetReply"}, {"key", first.boxes_key}, {"value", "not an object"}});
+    assert(world.boxes == Json({{"s0", 1}, {"b3", {1, 5, 6, 7, 8}}}));
+    world.outgoing.push_back({{"cmd", "Remember"}, {"value", {{"b0", {2, 0, 1, 2, 3}}}}});
+    first.tick();
+    const Json remembered = Json::array({set_value(first.boxes_key, Json::object(), "update", {{"b0", {2, 0, 1, 2, 3}}})});
+    assert(std::count(socket.sent.begin(), socket.sent.end(), remembered) == 1);
 
     {
         std::lock_guard lock(world_mutex);
@@ -913,13 +936,28 @@ void handshake(const Config& config, Json options) {
     check_split("restored-history", true, true);
 
     world = {};
+    const Config alone = installation(config, "one-player");
+    Room only{alone, socket, client_id};
+    connect(only, true, {gifts(0, 1)}, 2); // The other slot is an item link group.
+    activate(only, nullptr);
+    only.command_room->item_names[life] = "1 Life";
+    only.packet(gifts(1, 1));
+    expect_notice(OverlayCategory::received, {{"Got "}, {"1 Life", HudColor::cyan}});
+    // The shortcut mask: the room's bits merge into the journal, and a bit that the room lacks goes out with "or".
+    world.local["shortcuts"] = 2;
+    only.packet({{"cmd", "SetReply"}, {"key", only.shortcuts_key}, {"value", 5}});
+    assert(world.local.at("shortcuts") == 7);
+    checkpoint(alone);
+    only.tick();
+    assert(std::count(socket.sent.begin(), socket.sent.end(), Json::array({set_value(only.shortcuts_key, 0, "or", 7)})) == 1);
+
+    world = {};
     const Config peer = installation(config, "second-install");
     Room late_join{peer, socket, client_id};
     connect(late_join, true, {gifts(0, 1)});
     receive_messages(late_join, {{gifts(1, 1), gifts(1, 1)}});
     activate(late_join, nullptr);
     assert(world.count("1 Life") == 2 && claims() == 1); // Only index zero came with Connected.
-    assert(feed_mode(world) == 2);
 
     late_join.command_room->item_names[life] = "1 Life";
     const Json delivery{{"cmd", "ReceivedItems"}, {"index", 2}, {"items", {{{"item", life}, {"location", -1}, {"player", 1}, {"flags", 2}}}}};
@@ -987,7 +1025,9 @@ int main(int argc, char** argv) {
     using namespace ap;
     sent_text();
     const auto fixture = argc > 1 ? argv[1] : std::filesystem::path(__FILE__).parent_path() / "fixtures" / "slot-data.json";
-    const auto options = Json::parse(std::ifstream(fixture)).at("solo");
+    const auto slots = Json::parse(std::ifstream(fixture));
+    auto options = slots.at("solo");
+    options["npc_spots"] = slots.at("mixed_changes").at("npc_spots"); // Rex of Andy's House is on rex3.
     Config config;
     config.player = "BuzzPC";
     config.server = net::endpoint("wss://localhost/" + std::string(2032, 'x')); // Only the canonical URL exceeds 2048 bytes.

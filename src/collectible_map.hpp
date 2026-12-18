@@ -48,6 +48,13 @@ constexpr Part parts[] = {
     {1, 70, "Ear"}, {4, 109, "Eye"}, {7, 63, "Arm"}, {10, 111, "Foot"}, {13, 63, "Mouth"},
 };
 
+// With racing_parts_sanity, a level's race starts once its five parts are received.
+struct RacePart { int file; const char* item; const char* bundle; const char16_t* russian; };
+constexpr RacePart race_parts[] = {
+    {4, "Wrench", "5 Wrenches", u"5 ключей"}, {5, "Bone", "5 Bones", u"5 косточек"},
+    {11, "Horseshoe", "5 Horseshoes", u"5 подков"}, {13, "Dumbbell", "5 Dumbbells", u"5 гантелей"},
+};
+
 struct Gadget {
     const char* name;
     const char* table;

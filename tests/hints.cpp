@@ -6,7 +6,7 @@
 namespace ap {
 static std::uint16_t buttons, previous;
 static std::int16_t native_page, native_row, blink;
-static std::string command, notice, logged;
+static std::string command, logged;
 static int mode = 2;
 static std::vector<int> selections;
 
@@ -22,14 +22,9 @@ int Game::file() const { std::abort(); }
 void moves_committed(const World&) { std::abort(); }
 std::string client_command(World&, std::string_view line, std::vector<std::string>&) {
     command = line;
-    return "reply";
+    return "level:\nnpc: place";
 }
-bool queue_overlay(const World&, OverlayCategory category, const HudLine& text) {
-    assert(category == OverlayCategory::system && text.size() == 1);
-    notice = text[0].text;
-    return true;
-}
-void log(std::string_view text, std::string_view) { logged = text; }
+void log(std::string_view text, std::string_view) { (logged += text) += '|'; }
 int feed_mode(const World&) { return mode; }
 void set_item_feed(World&, int choice) {
     mode = choice;
@@ -54,14 +49,14 @@ int main() {
     using namespace ap;
     using Lines = std::vector<HudLine>;
     const HudLine menu{{"randomizer"}}, selected_menu{{"> randomizer <", HudColor::orange}};
-    const HudLine rex{{"rex hint"}}, selected_rex{{"> rex hint <", HudColor::orange}};
+    const HudLine npc{{"npc hint"}}, selected_npc{{"> npc hint <", HudColor::orange}};
     const HudLine missions{{"missions"}}, selected_missions{{"> missions <", HudColor::orange}};
     const HudLine feed{{"item feed"}}, selected_feed{{"> item feed <", HudColor::orange}};
     const HudLine selected_current{{"> current level <", HudColor::orange}};
     constexpr Id house_race = 10, yard_race = 11, yard_toys = 12;
     state.ready = true;
     state.current_file = 4;
-    state.options = {{"rexsanity", 2}, {"mission_required", {{"race", 2}, {"missing_toys", 1}}},
+    state.options = {{"npc_shuffle", 1}, {"mission_required", {{"race", 2}, {"missing_toys", 1}}},
                      {"missions", {{"race", "Andy's House", "", "", 0, house_race},
                                    {"race", "Construction Yard", "", "", 0, yard_race},
                                    {"missing_toys", "Construction Yard", "", "", 0, yard_toys}}}};
@@ -81,22 +76,29 @@ int main() {
 
     // Jump opens the list, a page and a row's action. The native menu sees the Pause button only.
     assert(frame(down) == 0 && lines == Lines{selected_menu});
-    assert(frame(jump) == 0 && (lines == Lines{menu, selected_rex, missions, feed}));
-    assert(frame(jump | pause_button) == pause_button && lines[0] == rex && lines[1] == selected_current && command.empty());
-    assert(frame(up) == 0 && lines.size() == 12 && lines[0] == rex && lines[1] == selected_current);
-    assert(frame(jump) == 0 && command == "/hint_rex Construction Yard" && notice == "reply" && logged == "reply");
+    assert(frame(jump) == 0 && (lines == Lines{menu, selected_npc, missions, feed}));
+    assert(frame(jump | pause_button) == pause_button && lines[0] == npc && lines[1] == selected_current && command.empty());
+    assert(frame(up) == 0 && lines.size() == 12 && lines[0] == npc && lines[1] == selected_current);
+    // A level's row opens the reply of /hint_npcs, a row per line. Jump has no effect there. Cancel returns to the levels.
+    const Lines reply{npc, {{"level:"}}, {{"npc: place"}}};
+    assert(frame(jump) == 0 && command == "/hint_npcs Construction Yard" && lines == reply && logged == "level:|npc: place|");
+    command.clear();
+    assert(frame(jump | down) == 0 && command.empty() && lines == reply);
+    assert(frame(cancel) == 0 && lines.size() == 12 && lines[1] == selected_current);
     state.current_file = 6; // Bombs Away!
-    assert(frame(jump) == 0 && notice == "Rex does not hide in a boss stage." && logged == notice);
+    assert(frame(jump) == 0 && command.empty() && (lines == Lines{npc, {{"NPC Shuffle moves nobody in a boss stage."}}}));
+    frame(cancel);
     frame(down);
     frame(down);
-    assert(frame(jump | 1) == 0 && command == "/hint_rex Andy's Neighborhood");
+    assert(frame(jump | 1) == 0 && command == "/hint_npcs Andy's Neighborhood" && lines == reply);
+    frame(cancel);
     assert(lines[1] == HudLine{{"current level"}} && (lines[3] == HudLine{{"> andy's neighborhood <", HudColor::orange}}));
 
-    // Cancel returns to the list. Rex Hint reopens on Current Level.
-    assert(frame(cancel) == 0 && (lines == Lines{menu, selected_rex, missions, feed}));
+    // Cancel returns to the list. NPC Hint reopens on Current Level.
+    assert(frame(cancel) == 0 && (lines == Lines{menu, selected_npc, missions, feed}));
     assert(frame(jump) == 0 && lines[1] == selected_current);
     frame(cancel);
-    assert(frame(down) == 0 && (lines == Lines{menu, rex, selected_missions, feed}));
+    assert(frame(down) == 0 && (lines == Lines{menu, npc, selected_missions, feed}));
 
     // Missions is a read-only table.
     frame(jump);
@@ -126,11 +128,11 @@ int main() {
     frame(0);
     assert(lines[12] == HudLine{{"stars: 2/2"}});
     assert(lines.size() == 14 && lines.back() == HudLine{{"extra stars: 1 (any category); still needed: 0"}});
-    assert(frame(cancel) == 0 && (lines == Lines{menu, rex, selected_missions, feed}));
+    assert(frame(cancel) == 0 && (lines == Lines{menu, npc, selected_missions, feed}));
 
     // The page opens on the active mode. Moving only changes the cursor; Jump applies that row directly.
     frame(down);
-    assert(frame(down) == 0 && (lines == Lines{menu, rex, missions, selected_feed}));
+    assert(frame(down) == 0 && (lines == Lines{menu, npc, missions, selected_feed}));
     const auto orange = HudColor::orange;
     const HudLine off{{"off"}}, sent{{"sent"}}, received{{"received"}}, both{{"both"}};
     const HudSpan on{" - on", HudColor::green};
@@ -142,7 +144,7 @@ int main() {
     assert(selections.empty());
     assert(frame(jump) == 0 && (lines == Lines{feed, {{"> off", orange}, {" - on <", orange}}, sent, received, both}));
     frame(down);
-    assert(frame(cancel) == 0 && (lines == Lines{menu, rex, missions, selected_feed}));
+    assert(frame(cancel) == 0 && (lines == Lines{menu, npc, missions, selected_feed}));
     assert(frame(jump) == 0 && (lines[1] == HudLine{{"> off", orange}, {" - on <", orange}}));
     assert(selections == std::vector<int>{0});
     for (int i = 0; i < 3; ++i) frame(down);
@@ -159,25 +161,25 @@ int main() {
     assert(frame(jump) == 0 && (lines[4] == HudLine{{"> both", orange}, {" - on <", orange}}));
     frame(cancel);
     assert(frame(cancel) == 0 && lines == Lines{selected_menu});
-    assert(frame(jump) == 0 && (lines == Lines{menu, selected_rex, missions, feed}));
+    assert(frame(jump) == 0 && (lines == Lines{menu, selected_npc, missions, feed}));
 
     frame(jump);
-    close_hints_menu(); // The font disappeared on the open Rex page.
+    close_hints_menu(); // The font disappeared on the open NPC page.
     assert(frame(cancel | jump) == (cancel | jump) && lines == Lines{menu});
 
-    // Item Feed is available even without Rex or a mission draw.
+    // Item Feed is available even without NPC Shuffle or a mission draw.
     native_page = 3;
     assert(frame(down) == down && lines.empty());
     native_page = 0;
-    state.options["rexsanity"] = 1;
+    state.options["npc_shuffle"] = 0;
     frame(down);
     assert(frame(jump) == 0 && (lines == Lines{menu, selected_missions, feed}));
     frame(cancel);
     state.options["missions"] = Json::array();
     assert(frame(jump) == 0 && (lines == Lines{menu, selected_feed}));
     frame(cancel);
-    state.options["rexsanity"] = 2;
-    assert(frame(jump) == 0 && (lines == Lines{menu, selected_rex, feed}));
+    state.options["npc_shuffle"] = 2;
+    assert(frame(jump) == 0 && (lines == Lines{menu, selected_npc, feed}));
     native_row = 0; // A new pause starts on the first native row and closes the list.
     assert(frame(jump) == jump && lines == Lines{menu});
     state.ready = false;

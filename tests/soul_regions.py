@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["capstone==5.0.9", "pefile==2024.8.26"]
 # ///
-"""Verify the souls/Rex calls and stage identities against the regional PC executables."""
+"""Verify the call sites, data layouts and stage identities that src/souls.cpp uses against the regional PC executables."""
 
 import argparse
 from pathlib import Path
@@ -48,6 +48,19 @@ def check_build(original):
                  "8B 0D ? ? ? ? 51 E8 ? ? ? ? 83 C4 04 E8 ? ? ? ? 66 89 3D ? ? ? ?")
     require(u32(original.at(stage - 7, 6), 2) == sym["Toy2::g_levelFileIndex"] and original.target(stage + 8) == sym["Toy2::Lighting::UpdateBuzzLight"],
             f"{name}: level argument or continuation")
+    space = sym["Toy2::AlsSpaceLand::Interactions"]
+    shots = original.unique("85 C0 74 10 57 E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83 C4 08")
+    lasers = [space + int(offset, 16) for offset in re.findall(r"space \+ (0x[0-9a-f]+), native_laser", source)]
+    require(lasers == [shots + 5, shots + 12] == original.calls_to(sym["Toy2::AlsSpaceLand::FireLaser"]) and
+            {shots, *lasers} <= {i.address for i in original.cs.disasm(original.at(space, shots + 17 - space), space)},
+            f"{name}: the level script must make both FireLaser calls, each with one argument")
+    # The Spider Gunro's end: a 16-bit lifetime and a kind 9 bytes after it, in 64 particles of 0x3c bytes.
+    expire = original.unique("B8 ? ? ? ? B1 59 38 48 09 75 05 66 C7 00 01 00 83 C0 3C 3D ? ? ? ?")
+    pool = sym["Nu3D::Particles::g_particleInstances"] + 0x24
+    require([u32(original.at(expire, 25), i) for i in (1, 21)] == [pool, pool + 64 * 0x3c], f"{name}: particle layout")
+    presets = original.unique("C1 E7 04 81 C7 ? ? ? ? C7 44 24 10 96 00 00 00")
+    require(original.owner(presets) == "AudioManager::PlaySoundEffect" and
+            u32(original.at(presets, 9), 5) == sym["AudioManager::g_soundEffectPresets"], f"{name}: sound preset rows")
     camera = site("Toy2::Game::MainLoop", offsets["cutscene"], "Toy2::Cutscene::Update", 5,
                   "E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ? 83 C4 08")
     require(original.target(camera - 5) == sym["Toy2::Shadow::ResetShadowCount"] and
@@ -71,7 +84,8 @@ def check_build(original):
             operands == [script + 4, script + 52, sym["Renderer::g_enableCinematicBars"], script + 24, script + 48, script + 40],
             f"{name}: native dialogue camera operands must be written before the busy return")
 
-    scenes = {int(f): (int(s), int(r)) for f, s, r in re.findall(r"\{(\d+),(\d+),(\d+),\d+,\{", source)}
+    casts = (ROOT / "src/npcs.hpp").read_text(encoding="utf-8")
+    scenes = {int(f): (int(s), int(r)) for f, s, r in re.findall(r"\{(\d+), \{(?:\{-?\d+,\d+\}, ){3}\{(\d+),(\d+)\}", casts)}
     levels = ["Toy2::AndysHouse::Interactions", "Toy2::AndysNeighborhood::Interactions", "Toy2::ConstructionYard::Interactions",
               "Toy2::AlleysAndGullies::Interactions", "Toy2::AlsToyBarn::Interactions", "Toy2::AlsSpaceLand::Interactions",
               "Toy2::ElevatorHop::Interactions", "Toy2::AlsPenthouse::Interactions", "Toy2::AirportInfiltration::Interactions",
@@ -112,7 +126,7 @@ def main():
         args.commit = args.commit or pin((ROOT / TABLE).read_text(encoding="utf-8"))[0]
         for entry, original in originals(args):
             check_build(original)
-            print(original.region, entry["exe_sha256"], "4 hook sites, 10 Rex callers, 9 arena states, 2 shared arena intros, dialogue busy guard and actor floor snap")
+            print(original.region, entry["exe_sha256"], "4 hook sites, 2 laser calls, particle and sound layouts, 10 Rex callers, 9 arena states, 2 shared arena intros, dialogue busy guard and actor floor snap")
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Soul regional check failed: {error}\n")
 

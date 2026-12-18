@@ -115,6 +115,7 @@ struct World {
     int team = -1, slot = -1;
     std::string seed;
     Json options = Json::object(), local = Json::object(); // Validated slot_data; journaled profile data.
+    Json boxes = Json::object(); // The room's remembered boxes and level shortcuts. The room keeps them, not the profile.
     Names locations, items;
     std::map<std::string, int, std::less<>> inventory;
     // This slot's locations, those the room acknowledged, and those earned here that it has not acknowledged.

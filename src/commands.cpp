@@ -2,6 +2,7 @@
 #include "coin_map.hpp"
 #include "collectible_map.hpp"
 #include "missions.hpp"
+#include "npcs.hpp"
 #include "progress.hpp"
 #include "skip_videos.hpp"
 #include "souls.hpp"
@@ -27,10 +28,11 @@ constexpr const char* room_help =
 constexpr const char* ts2_help[] = {
     "/explain <location>: show its objective, requirements and available route videos (for example, /explain AH Missing Toys Token).",
     "/skipvideos [level|refresh]: list the current level's videos, choose another level (for example, CY), or download the sheet again. Click a video URL to open it.",
-    "/hint_rex <level>: reveal one Hide 'n Seek spot (for example, /hint_rex CY).",
+    "/hint_npcs <level>: show where NPC Shuffle put a level's NPCs (for example, /hint_npcs CY).",
     "/missions: list this slot's Star Command Missions and star requirements.",
     "/jumpscare [full|quiet|off]: cycle or set the trap for this slot.",
     "/speedup [on|off]: toggle Quick Loads for level entry and results screens.",
+    "/shortcuts [on|off]: toggle Remembered Shortcuts: opened shortcuts and pushed boxes stay as you left them.",
     "/coinlog [on|off]: toggle coin detection messages.",
 };
 
@@ -212,15 +214,38 @@ std::string mission_list(const World& state) {
     return out.str();
 }
 
-std::string rex_hint(World& state, std::string_view target) {
-    if (state.option("rexsanity") != 2) return "Rex is not playing Hide 'n Seek in this slot.";
+// The check that the NPC of a role gives. Its route leads to the spot where he normally stands.
+std::string npc_check(int file, int role) {
+    constexpr const char* checks[] = {"Hamm's 50 Coins Token", "Missing Toys Token", "Give Potato Head His ", "Talk to Rex", "Race Token"};
+    return std::string(level_name(file)) + " - " + checks[role] + (role == Potato ? cast_of(file)->part : "");
+}
+
+// Where NPC Shuffle put an NPC: his own role, the role of another NPC of the level, or rex1 to rex5. Empty if it does not place him.
+std::string npc_spot(const World& state, int file, int role) {
+    if (!state.option("npc_shuffle")) return {};
+    return state.options.value(Json::json_pointer("/npc_spots/" + std::string(level_name(file)) + '/' + role_names[role]), "");
+}
+
+// The route to a spot is that of the check given there without NPC Shuffle.
+std::string spot_route(int file, std::string_view spot) {
+    const int hiding = hiding_spot(spot);
+    return hiding ? std::string(level_name(file)) + " - Talk to Rex - Hiding Spot " + std::to_string(hiding) : npc_check(file, spot_index(spot));
+}
+
+std::string hint_npcs(World& state, std::string_view target) {
+    if (!state.option("npc_shuffle")) return "NPC Shuffle is off in this slot.";
     int file = level_file(target);
-    if (!file || file % 3 == 0) return "Usage: /hint_rex <level name or abbreviation>: AH, AN, CY, AG, ATB, ASL, EH, AP, AI, TT.";
+    if (!file || file % 3 == 0) return "Usage: /hint_npcs <level name or abbreviation>: AH, AN, CY, AG, ATB, ASL, EH, AP, AI, TT.";
     std::string level(level_name(file));
     if (!state.online) return "The room is offline. Try again after the client reconnects.";
-    int spot = state.options.at("rex_spots").at(level).get<int>();
-    state.local["rex_hints"][level] = spot;
-    return level + ": Rex is in " + skip_videos::rex_spot_area(level, spot) + " (hiding spot " + std::to_string(spot) + ").";
+    // Every client reads a stored level as revealed. The number is Rex's hiding spot there, or 0.
+    state.local["rex_hints"][level] = hiding_spot(npc_spot(state, file, Rex));
+    std::string reply = level + ':';
+    for (int role = 0; role < 5; ++role) {
+        const auto spot = npc_spot(state, file, role);
+        if (!spot.empty()) reply += '\n' + skip_videos::npc(npc_check(file, role)) + ": " + skip_videos::place(spot_route(file, spot));
+    }
+    return reply;
 }
 
 std::string explain_goal(const World& state) {
@@ -244,25 +269,11 @@ std::string explain_goal(const World& state) {
     return out.str();
 }
 
-bool rex_hinted(const World& state, const std::string& level, int spot) {
-    auto hints = state.local.find("rex_hints");
-    return hints != state.local.end() && hints->is_object() && hints->contains(level) && hints->at(level) == spot;
-}
-
 void explain_objective(std::ostringstream& out, const World& state, int file, std::string_view task) {
     const std::string level(level_name(file));
     if (starts(task, "Defeat Reward ")) {
         out << "\nDefeat the boss to collect both rewards.";
         if (!boss_souls_ready(state, file)) out << " The encounter is waiting for soul items.";
-        return;
-    }
-    if (task == "Talk to Rex") {
-        if (state.option("rexsanity") == 2) {
-            const int spot = state.options.at("rex_spots").at(level).get<int>();
-            if (rex_hinted(state, level, spot))
-                out << "\nTalk to Rex at " << skip_videos::rex_spot_area(level, spot) << " (spot " << spot << ").";
-            else out << "\nFind and speak to Rex. To reveal the hiding area, use /hint_rex " << level << '.';
-        } else out << "\nSpeak to Rex in his regular spot.";
         return;
     }
     if (starts(task, "Give Potato Head His ")) {
@@ -309,11 +320,18 @@ void explain_objective(std::ostringstream& out, const World& state, int file, st
         return;
     }
     if (task == "Race Token") out << "\nWin the level's challenge and pick up its token.";
+    else if (task == "Talk to Rex") out << "\nSpeak to Rex.";
     else if (task == "Hidden Token") out << "\nFind and collect this level's hidden token.";
     else if (task == "Boss Token") out << "\nDefeat the level's miniboss, then pick up its token.";
     else if (starts(task, "Hint Block")) out << "\nActivate the named hint block.";
     else if (starts(task, "Coin - ")) out << "\nCollect the named coin or defeat its source.";
     else out << "\nCollect the named pickup in this level.";
+    for (const auto& part : collectibles::race_parts) {
+        if (part.file != file || task != "Race Token" || !state.option("racing_parts_sanity")) continue;
+        const bool bundled = state.option("racing_parts_bundle_size") == 5;
+        const char* item = bundled ? part.bundle : part.item;
+        out << " The race starts once you have its Racing Parts. " << item << ": " << state.count(item) << '/' << (bundled ? 1 : 5) << " received.";
+    }
 }
 
 std::string explain(const World& state, std::string_view target, std::vector<std::string>& links) {
@@ -371,12 +389,20 @@ std::string explain(const World& state, std::string_view target, std::vector<std
     std::string route = check;
     bool show_media = true;
     if (starts(task, "Hamm's Shop - Slot ")) route = level + " - Hamm's 50 Coins Token";
-    if (task == "Talk to Rex" && state.option("rexsanity") == 2) {
-        const int spot = state.options.at("rex_spots").at(level).get<int>();
-        show_media = rex_hinted(state, level, spot);
-        route += " - Hiding Spot " + std::to_string(spot);
+    std::string home = route, way = route;
+    for (int role = 0; role < 5; ++role) {
+        const auto spot = npc_spot(state, file, role);
+        if (spot.empty() || spot == role_names[role] || home != npc_check(file, role)) continue;
+        // The NPC of this check stands on another spot. A race from there has a route of its own.
+        way = spot_route(file, spot);
+        route = role == RaceGiver ? home + " - " + spot : way;
+        // Hide N Seek keeps the places of a level's NPCs secret until /hint_npcs stores the level.
+        show_media = state.option("npc_shuffle") != 2 || state.local.contains(Json::json_pointer("/rex_hints/" + level));
+        out << '\n' << skip_videos::npc(home);
+        if (show_media) out << " is at " << skip_videos::place(way) << '.';
+        else out << " has moved. To reveal where this level's NPCs are, use /hint_npcs " << level << '.';
     }
-    out << skip_videos::explain(state, route, show_media, links);
+    out << skip_videos::explain(state, route, home, way, show_media, links);
     out << "\nFor a full reachability check, use Universal Tracker's /explain with the Toy Story 2 APWorld that generated your seed.";
     return out.str();
 }
@@ -396,6 +422,15 @@ std::string speedup(World& state, const std::string& arg) {
               : "Quick Loads off: wait for Jump at level entry and show the normal results screens.";
 }
 
+std::string shortcuts(World& state, const std::string& arg) {
+    int on = switch_value(arg, !state.local.contains("shortcuts_off"));
+    if (on < 0) return "Usage: /shortcuts [on|off]. Omit the setting to toggle.";
+    if (on) state.local.erase("shortcuts_off");
+    else state.local["shortcuts_off"] = true;
+    return on ? "Remembered Shortcuts on: shortcuts you open and boxes you push are kept for this seed and put back in every visit."
+              : "Remembered Shortcuts off: levels start as in the normal game, from the next visit. The room keeps what it has for turning this on again.";
+}
+
 std::string jumpscare(World& state, const std::string& arg) {
     int mode = jump_scare_mode(state);
     if (arg.empty()) mode = (mode + 1) % 3;
@@ -412,7 +447,7 @@ bool coinlog_enabled() { return coin_log.load(); }
 
 bool quick_loads_enabled(const World& state) {
     auto saved = state.local.find("quick_loads");
-    return saved != state.local.end() && saved->is_boolean() ? saved->get<bool>() : state.option("quick_loads") != 0;
+    return saved == state.local.end() || !saved->is_boolean() || saved->get<bool>();
 }
 
 int jump_scare_mode(const World& state) {
@@ -465,7 +500,7 @@ std::string client_command(World& state, std::string_view line, std::vector<std:
     }
     const bool list = command == "/received" || command == "/missing" || command == "/items" || command == "/locations" ||
                       command == "/item_groups" || command == "/location_groups";
-    if (command != "/missions" && command != "/hint_rex" && command != "/explain" && command != "/jumpscare" && command != "/speedup" && command != "/ready" && !list)
+    if (command != "/missions" && command != "/hint_npcs" && command != "/hint_rex" && command != "/explain" && command != "/jumpscare" && command != "/speedup" && command != "/shortcuts" && command != "/ready" && !list)
         return "Unknown local command. Use /help, or !help for server commands.";
     if (!state.ready) return "This command needs a connected Toy Story 2 slot.";
     if (list) {
@@ -487,9 +522,10 @@ std::string client_command(World& state, std::string_view line, std::vector<std:
         return ready ? "Readied up (queued for the room)." : "Unreadied (queued for the room).";
     }
     if (command == "/missions") return arg.empty() ? mission_list(state) : "Usage: /missions";
-    if (command == "/hint_rex") return rex_hint(state, arg);
+    if (command == "/hint_npcs" || command == "/hint_rex") return hint_npcs(state, arg);
     if (command == "/explain") return explain(state, arg, video_links);
     if (command == "/speedup") return speedup(state, lower(arg));
+    if (command == "/shortcuts") return shortcuts(state, lower(arg));
     return jumpscare(state, lower(arg));
 }
 } // namespace ap

@@ -109,7 +109,8 @@ void restore_actors(const Game& game, const Level& map, const World& state) {
     for (std::size_t i = 0; i < map.actor_count; ++i) {
         const auto source = map.actors[i];
         auto& actor = actors[source.slot];
-        if (!tick.owned[source.index] || actor.creature != source.creature) continue;
+        // A defeated actor has phase 999 until its native death animation ends.
+        if (!tick.owned[source.index] || actor.creature != source.creature || actor.phase == 999) continue;
         // A remotely checked coin must not open the door while the lock's soul is absent.
         if (locked && source.creature == 0x1e) continue;
         // Jackhammer, Clown Top and Spider Gunro must still fight and reveal their tokens.
@@ -188,7 +189,7 @@ void hamm(int actor, int record, const char* text, int angle, int camera, int re
     } else if (tick.hamm_checked) {
         message = localized(russian, "you already have my reward, buzz!", u"базз, ты уже получил мою награду!");
     } else if (!tick.hamm_mode) {
-        message = localized(russian, "hello, buzz!", u"привет, базз!");
+        message = localized(russian, "hello, buzz! keep your ^coins^. i have nothing to sell today.", u"привет, базз! оставь ^монеты^ себе. сегодня я ничего не продаю.");
     } else if (money >= 50) {
         reward = 0;
         message = localized(russian, "well done, buzz! pick up your ^ap reward^.", u"молодец, базз! забери ^награду ап^.");

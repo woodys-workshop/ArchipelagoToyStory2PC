@@ -44,7 +44,7 @@ class LocalApworldTest(unittest.TestCase):
         with redirect_stderr(StringIO()) as warning:
             generate_headers(generated, player, apworld)
         self.assertIn(mismatch, warning.getvalue())
-        self.assertTrue((generated / "rex_placements.inc").is_file())
+        self.assertTrue((generated / "npc_placements.inc").is_file())
         self.assertTrue((generated / "skip_video_routes.inc").is_file())
 
     def test_requires_toy_story_2_manifest(self):

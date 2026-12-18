@@ -14,7 +14,7 @@ HudColor item_color(int flags);
 bool install_overlay(const Game& game, std::string& reason);
 void measure_overlay_hud(); // Call on return from native RenderHUD, while its sprite layout is active.
 
-// Call with world_mutex held. A pending choice takes precedence over the stored preference and slot default.
+// Call with world_mutex held. A pending choice takes precedence over the stored preference. Without either the mode is 3, Both.
 int feed_mode(const World& state);
 void set_item_feed(World& state, int mode); // Confirm an explicit menu selection, including a re-selection.
 void reset_item_feed(); // Discard queued items and invalidate delayed deliveries.

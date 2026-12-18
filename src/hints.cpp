@@ -5,6 +5,7 @@
 #include "text.hpp"
 
 #include <algorithm>
+#include <sstream>
 
 namespace ap {
 namespace {
@@ -18,21 +19,29 @@ struct Page {
     int (*initial_row)(const World&) = nullptr;
 };
 
-bool hide_and_seek(const World& state) { return state.option("rexsanity") == 2; }
+constexpr int pause_button = 8, up = 0x10, down = 0x40, cancel = 0x1000, jump = 0x4000;
+int depth, choice, row; // depth: 0 the native menu, 1 the row is selected, 2 the list of pages, 3 a page, 4 the reply to a row of it.
+std::vector<HudLine> reply;
 
-std::vector<HudLine> rex_levels(const World&) {
+bool npc_shuffle(const World& state) { return state.option("npc_shuffle") != 0; }
+
+std::vector<HudLine> hint_levels(const World&) {
     std::vector<HudLine> rows{{{"current level"}}};
     for (const auto& level : collectibles::toy_levels) rows.push_back({{lower(level_name(level.file))}});
     return rows;
 }
 
-void hint_rex(World& state, int row) {
-    const int file = row ? collectibles::toy_levels[row - 1].file : state.current_file;
+void hint_npcs(World& state, int chosen) {
+    const int file = chosen ? collectibles::toy_levels[chosen - 1].file : state.current_file;
     std::vector<std::string> links;
-    const auto reply = file % 3 == 0 ? "Rex does not hide in a boss stage." :
-        client_command(state, "/hint_rex " + std::string(level_name(file)), links);
-    queue_overlay(state, OverlayCategory::system, {{reply}});
-    log(reply);
+    std::istringstream text(file % 3 == 0 ? "NPC Shuffle moves nobody in a boss stage." :
+        client_command(state, "/hint_npcs " + std::string(level_name(file)), links));
+    reply.clear();
+    for (std::string line; std::getline(text, line);) {
+        log(line);
+        reply.push_back({{line}});
+    }
+    depth = 4;
 }
 
 bool has_missions(const World& state) { return !state.options.at("missions").empty(); }
@@ -94,13 +103,10 @@ std::vector<HudLine> feed_rows(const World& state) {
 }
 
 constexpr Page pages[] = {
-    {"rex hint", hide_and_seek, rex_levels, hint_rex},
+    {"npc hint", npc_shuffle, hint_levels, hint_npcs},
     {"missions", has_missions, mission_table},
     {"item feed", nullptr, feed_rows, set_item_feed, feed_mode},
 };
-
-constexpr int pause_button = 8, up = 0x10, down = 0x40, cancel = 0x1000, jump = 0x4000;
-int depth, choice, row; // depth: 0 the native menu, 1 the row is selected, 2 the list of pages, 3 a page.
 
 void mark(HudLine& line) {
     line.front().text.insert(0, "> ");
@@ -150,15 +156,15 @@ std::vector<HudLine> hints_menu_frame(const Game& game, World& state) {
             depth = 3;
             pressed = 0; // Opening a page does not confirm the highlighted row.
         }
-    } else if (pressed & cancel) depth = 2;
+    } else if (pressed & cancel) --depth;
 
     if (initial_depth || depth) previous |= ~pause_button;
     // At 31 the game draws its selected row in the color of the other rows.
     if (depth) game.at<std::int16_t>("Toy2::g_pauseMenuBlinkTimer") = 31;
-    if (depth == 3) {
+    if (depth >= 3) {
         const Page& page = *listed[choice];
         auto lines = page.rows(state);
-        if (page.act) {
+        if (page.act && depth == 3) {
             row = move_cursor(row, pressed, lines.size());
             if (pressed & jump) {
                 page.act(state, row);
@@ -166,6 +172,7 @@ std::vector<HudLine> hints_menu_frame(const Game& game, World& state) {
             }
             mark(lines[row]);
         }
+        if (depth == 4) lines = reply;
         lines.insert(lines.begin(), HudLine{{page.title}});
         return lines;
     }

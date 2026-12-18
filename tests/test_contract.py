@@ -21,8 +21,10 @@ class SlotDataTest(unittest.TestCase):
     def test_archive_must_write_what_the_client_reads(self):
         skips = {"option_off": 0, "option_insane": 3}
         check_options({"skips": skips}, REQUIRED)
-        with self.assertRaisesRegex(ValueError, "client requires: missing \\['quick_loads'\\]"):
-            check_options({"skips": skips}, REQUIRED - {"quick_loads"})
+        with self.assertRaisesRegex(ValueError, "client requires: missing \\['coinsanity'\\]"):
+            check_options({"skips": skips}, REQUIRED - {"coinsanity"})
+        with self.assertRaisesRegex(ValueError, "quick_loads: the option allows \\[0, 1\\], the client accepts 1 to 1"):
+            check_options({"quick_loads": {"option_false": 0, "option_true": 1}}, REQUIRED)
         above, below, unknown_class = {**skips, "option_absurd": 4}, {**skips, "option_none": -1}, {}
         for spec in (above, below, unknown_class):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, "skips: .* the client accepts 0 to 3"):
@@ -34,15 +36,13 @@ class SlotDataTest(unittest.TestCase):
     def fill_slot_data(self):
         return {"on_screen_item_feed": %s, **{f"{c.key}_{suffix}": 0 for c in CATEGORIES for suffix in ("missions",)}}
 """
-        read_options(options, ast.parse(world % "0").body[0])
-        for feed in ("4", "-1", "True"):
+        read_options(options, ast.parse(world % "3").body[0])
+        for feed in ("4", "2", "True"):
             with self.subTest(feed=feed), self.assertRaisesRegex(ValueError, f"on_screen_item_feed: the archive writes {feed}"):
                 read_options(options, ast.parse(world % feed).body[0])
 
     def test_feed_mode_and_omitted_soul_names(self):
         items = {"Soul of Hamm", "Soul of Rex"}
-        legacy = {"on_screen_item_feed": 0}
-        check_slot_data(legacy, set(legacy), items)
         current = {"on_screen_item_feed": 3, "omit_souls": ["Hamm", "Rex"]}
         check_slot_data(current, set(current), items)
         with self.assertRaisesRegex(ValueError, "slot_data keys: missing \\['world_version'\\]; unexpected \\['omit_souls'\\]"):

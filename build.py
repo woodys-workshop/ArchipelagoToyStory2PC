@@ -30,7 +30,7 @@ def generate_headers(generated, version, apworld=None):
                 raise ValueError(f"{mismatch}; use --apworld PATH for an alternate build")
             print(f"Warning: {mismatch}", file=sys.stderr)
         generated.mkdir(parents=True, exist_ok=True)
-        for tool, header in (("convert-rex", "rex_placements.inc"), ("convert-routes", "skip_video_routes.inc")):
+        for tool, header in (("convert-npcs", "npc_placements.inc"), ("convert-routes", "skip_video_routes.inc")):
             text = import_module(f"tools.{tool}").header(archive)
             (generated / header).write_text(text, encoding="utf-8", newline="\n")
 

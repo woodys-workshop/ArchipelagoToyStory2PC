@@ -1,6 +1,7 @@
 #include "api.hpp"
 #include "commands.hpp"
 #include "hooks.hpp"
+#include "level_records.hpp"
 #include "missions.hpp"
 #include "moves.hpp"
 #include "overlay.hpp"
@@ -21,82 +22,160 @@ int (*native_track)(int, int);
 
 struct RopeRecord { std::uint16_t count, type; std::int32_t base[3], mode, height; };
 static_assert(offsetof(RopeRecord, mode) == 0x10);
-struct MoveableObject { char position_and_segment[0x16]; std::int16_t push_state; char progress_and_path[0x10]; };
-static_assert(offsetof(MoveableObject, push_state) == 0x16 && sizeof(MoveableObject) == 0x28);
-
-struct Switch {
-    int platform, model, arrow;
-    std::int16_t pitch, roll;
+struct MoveableObject {
+    Point at;
+    std::int32_t direction[2];
+    std::int16_t fall, push_state, progress, length, heading, node, first_node, path, platform, model;
 };
+static_assert(offsetof(MoveableObject, push_state) == 0x16 && sizeof(MoveableObject) == 0x28);
+struct Path { std::uint16_t count, type; Point nodes[6]; };
 
-constexpr Switch yard_switches[] = {{22, 65, 4, -384, 0}, {23, 66, 5, -384, 0}, {24, 67, 6, -384, 0}};
-constexpr Switch hop_switches[] = {{4, 17, 0, 384, 0}, {5, 16, 4, 0, 384}};
-constexpr int cannon_arrows[] = {9, 7, 8, 4, 6, 5};
+// The remembered boxes as {level file, box}. The room has them as "b0" to "b17" in this order.
+constexpr int boxes[][2] = {{1, 3}, {1, 4}, {1, 5}, {1, 6}, {2, 0}, {2, 1}, {4, 1}, {5, 0}, {5, 1}, {5, 2}, {5, 3},
+                            {7, 0}, {7, 1}, {8, 0}, {8, 1}, {11, 1}, {11, 2}, {13, 0}};
+// This visit: its frames so far, and its boxes as {node, progress, x, y, z}, as put back or last recorded and as in the previous frame.
+struct { unsigned frames = 0; Json placed, previous; } visit;
 
-void hide_arrow(const Game& game, int marker) {
-    auto hide = reinterpret_cast<void (*)(int, int)>(game.address("Toy2::Levels::Method3"));
-    hide(marker, 1);
+// Set an entry of the room's record of boxes and level shortcuts.
+void remember(World& state, const std::string& key, Json value) {
+    state.boxes[key] = value;
+    state.outgoing.push_back({{"cmd", "Remember"}, {"value", {{key, std::move(value)}}}});
 }
 
-void restore_switch(const Game& game, const Switch& lever) {
-    auto platform = reinterpret_cast<void (*)(int, std::int16_t, std::int16_t, std::int16_t)>(game.address("Toy2::Platform::SetRotationAngles"));
-    auto model = reinterpret_cast<void (*)(int, int, int, int)>(game.address("Nu3D::Link::SetRotationRelative8bit"));
-    platform(lever.platform, lever.pitch, 0, lever.roll);
-    model(lever.model, lever.pitch, 0, lever.roll);
-    hide_arrow(game, lever.arrow);
+bool valid_box(const Json& saved, int nodes) {
+    return saved.is_array() && saved.size() == 5 && in_range(saved[0], 0, nodes - 1) && in_range(saved[1], 0, INT16_MAX) &&
+           in_range(saved[2], INT32_MIN, INT32_MAX) && in_range(saved[3], INT32_MIN, INT32_MAX) && in_range(saved[4], INT32_MIN, INT32_MAX);
+}
+
+// The foot of the last drop at or before a node, else node 0: how far back the game lets a box be pushed.
+int last_drop(const Path& path, int node) {
+    while (node > 0 && (path.nodes[node - 1].x != path.nodes[node].x || path.nodes[node - 1].z != path.nodes[node].z)) --node;
+    return node;
+}
+
+void remembered_boxes(const Game& game, World& state, int file) {
+    // Put back in both of a visit's first two frames: Alleys and Gullies clears box 1's progress in the frame in which box 2 starts its board's fall.
+    const bool put_back = visit.frames++ < 2;
+    for (std::size_t i = 0; i < std::size(boxes); ++i) {
+        if (boxes[i][0] != file) continue;
+        auto& box = game.at<MoveableObject[10]>("Toy2::MoveableObject::g_moveableObjects")[boxes[i][1]];
+        const auto* path = game.at<Path*[96]>("Toy2::Levels::g_recordData")[box.path];
+        // A put-back's landing made the node itself the back limit. On the path's last node that stays: nothing leads on from there.
+        if (!box.fall && box.node < path->count - 1) box.first_node = last_drop(*path, box.node);
+        const auto key = "b" + std::to_string(i);
+        Json now = {box.node, box.progress, box.at.x, box.at.y, box.at.z};
+        auto& last = visit.placed[key];
+        if (!put_back) {
+            // Left alone: at rest and where it was a frame ago.
+            if (state.online && !box.fall && box.push_state >= 0 && now == visit.previous[key] && now != last) remember(state, key, last = now);
+            visit.previous[key] = std::move(now);
+            continue;
+        }
+        last = now;
+        const auto saved = state.boxes.find(key);
+        if (saved == state.boxes.end() || *saved == now || !valid_box(*saved, path->count)) continue;
+        box.node = (*saved)[0];
+        box.progress = (*saved)[1];
+        box.push_state = 0; // /shortcuts on can put back a box that is sliding to a drop.
+        // A box resting at the foot of a drop starts at its top. The level reacts to the fall: Andy's House tips box 3 over.
+        const bool dropped = !box.progress && box.node > 0 && last_drop(*path, box.node) == box.node;
+        box.at = {(*saved)[2], 32 * path->nodes[box.node - dropped].y, (*saved)[4]};
+        box.fall = 2; // The game's landing sets the segment up and moves the model and the collision.
+        reinterpret_cast<void (*)(int, int)>(game.address("Toy2::Levels::Method3"))(boxes[i][1], 0); // Hides its push icon.
+        last = *saved;
+    }
+}
+
+// What a level does when a shortcut opens, for the client to do again on a later visit.
+enum Step { none, set, raise, turn, hide, solid, pass, scale, lower, slide, pole };
+struct Action {
+    Step step;
+    int a = 0, b = 0, c = 0, d = 0;
+    const char* word = nullptr; // set: a word other than the shortcut's own
+};
+struct Shortcut {
+    int file, bit; // Bits 0-13 are the room's mask, 14-18 its entries "s0" to "s4".
+    const char* word;
+    int index;
+    unsigned mask; // The bits of word[index] that tell whether the shortcut is closed.
+    Action actions[8];
+    unsigned closed = 0; // Their value while it is closed.
+};
+
+constexpr char yard[] = "Toy2::ConstructionYard::g_unk52F784", hop[] = "Toy2::ElevatorHop::g_unk52FC14", fuses[] = "Toy2::AlsPenthouse::g_unk52FD58";
+constexpr Shortcut rows[] = {
+    // The Neighborhood rope: the level extends the climbable pole and positions both model links during the drop.
+    {2, 0, "Toy2::AndysNeighborhood::g_unk52F6A8", 0, ~0u, {{pole}, {set, 2}}},
+    // Switches: turn {platform, model, pitch, roll}, then its arrow and its flag.
+    {4, 1, yard, 0, 1, {{turn, 22, 65, -384, 0}, {hide, 4}, {raise}}},
+    {4, 2, yard, 0, 2, {{turn, 23, 66, -384, 0}, {hide, 5}, {raise}}},
+    {4, 3, yard, 0, 4, {{turn, 24, 67, -384, 0}, {hide, 6}, {raise}}},
+    {10, 4, hop, 0, 1, {{turn, 4, 17, 384, 0}, {hide, 0}, {raise}}},
+    {10, 5, hop, 0, 2, {{turn, 5, 16, 0, 384}, {hide, 4}, {raise}}},
+    {10, 6, hop, 0, 4, {{set, 1, 0, 0, 0, "Toy2::ElevatorHop::g_unk52FC50"}, {set, 1, 0, 0, 0, "Toy2::ElevatorHop::g_unk52FC30"},
+                        {set, 1, 0, 0, 0, "Toy2::ElevatorHop::g_unk52FCD8"}, {pass, 19}, {hide, 1}, {hide, 2}, {hide, 3}, {raise}}},
+    // The level's own writes when Buzz stands on the arcade cabinet. The cup then slides off and falls to the floor.
+    {8, 7, "Toy2::AlsSpaceLand::g_unk52FB8C", 0, ~0u, {{slide, 2}, {set, 1}}},
+    // A fuse per cannon: 0 intact, 60 down to 1 after a stomp on its button, -1 blown up by the level when it runs out.
+    {11, 8, fuses, 0, ~0u, {{set, 1}, {hide, 9}}},
+    {11, 9, fuses, 1, ~0u, {{set, 1}, {hide, 7}}},
+    {11, 10, fuses, 2, ~0u, {{set, 1}, {hide, 8}}},
+    {11, 11, fuses, 3, ~0u, {{set, 1}, {hide, 4}}},
+    {11, 12, fuses, 4, ~0u, {{set, 1}, {hide, 6}}},
+    {11, 13, fuses, 5, ~0u, {{set, 1}, {hide, 5}}},
+    // Andy's Room drawer, one step before open. The level opens the last step and draws it.
+    {1, 14, "Toy2::AndysHouse::g_link21Scale", 0, ~0u, {{solid, 8}, {set, 4095}}},
+    // The Neighborhood's first board by its angle: 750 upright, less once a push has leaned it. Flat, the level settles it and turns both models.
+    {2, 15, "Toy2::AndysNeighborhood::g_unk52F5F0", 0, ~0u, {{pass, 2}, {pass, 3}, {solid, 4}, {set, 0}}, 750},
+    // Its second board, one step before flat. The level finishes the fall and turns both models.
+    {2, 16, "Toy2::AndysNeighborhood::g_unk52F5EC", 0, ~0u, {{pass, 11}, {solid, 12}, {set, 580}}},
+    // The car's two buttons as a stomp leaves them, one step before fully pressed. The level then tilts the car.
+    {2, 17, "Toy2::AndysNeighborhood::g_unk52F610", 0, ~0u,
+     {{set, 1, 0, 0, 0, "Toy2::AndysNeighborhood::g_unk52F6C8"}, {set, 1, 0, 0, 0, "Toy2::AndysNeighborhood::g_unk52F6CC"}, {hide, 0}, {hide, 1},
+      {scale, 32, 4096, 4096, 4096}, {scale, 33, 4096, 4096, 4096}, {scale, 34}, {scale, 35}}},
+    // The fan button as a stomp leaves it. The level spins the fan up.
+    {5, 18, "Toy2::AlleysAndGullies::g_unk52F938", 0, 1,
+     {{lower, 4, 3600}, {scale, 16, 4096, 2400, 4096}, {scale, 17, 4096, 2400, 4096}, {hide, 0}, {raise}}},
+};
+
+void reopen(const Game& game, const Shortcut& shortcut, int& word) {
+    for (const auto& [step, a, b, c, d, other] : shortcut.actions) {
+        if (step == set) (other ? game.at<int>(other) : word) = a;
+        else if (step == raise) word |= shortcut.mask;
+        else if (step == turn) {
+            reinterpret_cast<void (*)(int, std::int16_t, std::int16_t, std::int16_t)>(game.address("Toy2::Platform::SetRotationAngles"))(a, c, 0, d);
+            reinterpret_cast<void (*)(int, int, int, int)>(game.address("Nu3D::Link::SetRotationRelative8bit"))(b, c, 0, d);
+        } else if (step == hide) reinterpret_cast<void (*)(int, int)>(game.address("Toy2::Levels::Method3"))(a, 1);
+        else if (step == solid) reinterpret_cast<void (*)(int)>(game.address("Toy2::Collision::MarkPlatformAsMoving"))(a);
+        else if (step == pass) reinterpret_cast<void (*)(int)>(game.address("Toy2::Platform::DisableCollision"))(a);
+        else if (step == scale) reinterpret_cast<void (*)(int, int, int, int)>(game.address("Nu3D::Link::SetScaleFromFixedOffsets"))(a, b, c, d);
+        else if (step == lower) {
+            int origin[3];
+            reinterpret_cast<void (*)(int, int*)>(game.address("Toy2::Platform::GetOrigin"))(a, origin);
+            reinterpret_cast<void (*)(int, int, int, int)>(game.address("Toy2::Platform::SetOrigin"))(a, origin[0], origin[1] + b, origin[2]);
+        } else if (step == slide) game.at<MoveableObject[3]>("Toy2::MoveableObject::g_moveableObjects")[a].push_state = -1;
+        else if (step == pole) {
+            auto* rope = game.at<RopeRecord*[96]>("Toy2::Levels::g_recordData")[61];
+            if (!rope || rope->type != 61 || rope->count < 2) throw std::runtime_error("Missing Neighborhood rope");
+            rope->mode = 2;
+        }
+    }
 }
 
 void shortcuts(const Game& game, World& state, int file) {
-    if ((file != 2 && file != 4 && file != 8 && file != 10 && file != 11) || !state.option("remembered_shortcuts")) return;
+    if (state.local.contains("shortcuts_off")) return; // /shortcuts off
+    remembered_boxes(game, state, file);
     const int saved = state.local.value("shortcuts", 0);
-    int observed;
-    if (file == 2) {
-        auto& drop_speed = game.at<int>("Toy2::AndysNeighborhood::g_unk52F6A8");
-        observed = drop_speed != 0;
-        if ((saved & 1) && !observed) {
-            auto* rope = game.at<RopeRecord*[96]>("Toy2::Levels::g_recordData")[61];
-            if (!rope || rope->type != 61 || rope->count < 2) throw std::runtime_error("Missing Neighborhood rope");
-            // The level extends the climbable pole and positions both model links during the drop.
-            rope->mode = 2;
-            drop_speed = 2;
-        }
-    } else if (file == 8) {
-        auto& fallen = game.at<int>("Toy2::AlsSpaceLand::g_unk52FB8C");
-        observed = fallen ? 128 : 0;
-        if ((saved & 128) && !fallen) {
-            // The level's own writes when Buzz stands on the arcade cabinet. The cup then slides off and falls to the floor.
-            game.at<MoveableObject[3]>("Toy2::MoveableObject::g_moveableObjects")[2].push_state = -1;
-            fallen = 1;
-        }
-    } else if (file == 11) {
-        // A fuse per cannon: 0 intact, 60 down to 1 after a stomp on its button, -1 blown up by the level when it runs out.
-        auto& fuses = game.at<int[6]>("Toy2::AlsPenthouse::g_unk52FD58");
-        observed = 0;
-        for (int i = 0; i < 6; ++i) {
-            if (fuses[i]) observed |= 256 << i;
-            else if (saved & (256 << i)) {
-                fuses[i] = 1;
-                hide_arrow(game, cannon_arrows[i]);
-            }
-        }
-    } else {
-        const bool yard = file == 4;
-        const int shift = yard ? 1 : 4;
-        auto& flags = yard ? game.at<int>("Toy2::ConstructionYard::g_unk52F784") : game.at<int>("Toy2::ElevatorHop::g_unk52FC14");
-        observed = (flags & 7) << shift;
-        const int missing = ((saved >> shift) & 7) & ~flags;
-        for (int i = 0; i < (yard ? 3 : 2); ++i) {
-            if (missing & (1 << i)) restore_switch(game, yard ? yard_switches[i] : hop_switches[i]);
-        }
-        if (!yard && (missing & 4)) {
-            game.at<int>("Toy2::ElevatorHop::g_unk52FC50") = 1;
-            game.at<int>("Toy2::ElevatorHop::g_unk52FC30") = 1;
-            game.at<int>("Toy2::ElevatorHop::g_unk52FCD8") = 1;
-            auto open_door = reinterpret_cast<void (*)(int)>(game.address("Toy2::Platform::DisableCollision"));
-            open_door(19);
-            for (int marker : {1, 2, 3}) hide_arrow(game, marker);
-        }
-        flags |= missing;
+    int observed = 0;
+    for (const auto& shortcut : rows) {
+        if (shortcut.file != file) continue;
+        auto& word = (&game.at<int>(shortcut.word))[shortcut.index];
+        const auto key = "s" + std::to_string(shortcut.bit - 14);
+        const bool remembered = shortcut.bit < 14 ? saved >> shortcut.bit & 1 : state.boxes.contains(key);
+        if ((word & shortcut.mask) == shortcut.closed) {
+            if (remembered) reopen(game, shortcut, word);
+        } else if (shortcut.bit < 14) observed |= 1 << shortcut.bit;
+        else if (!remembered && state.online) remember(state, key, 1);
     }
     if (observed & ~saved) state.local["shortcuts"] = saved | observed;
 }
@@ -156,6 +235,8 @@ int play_track(int cue, int loop) {
 int level_intro(int file, int demo) {
     music_file = -1;
     reset_extra_buttons();
+    visit = {};
+    pc->at<int>("Toy2::AndysHouse::g_link21Scale") = 0; // Andy's House shuts its drawer on entry and keeps this word.
     if (!demo && file >= 1 && file <= 15 && file == pc->file() && save_binding_ready()) {
         std::lock_guard lock(world_mutex);
         if (world.ready) {

@@ -3,6 +3,7 @@
 #include "hooks.hpp"
 #include "level_records.hpp"
 #include "russian_subtitle.hpp"
+#include "souls.hpp"
 
 #include <algorithm>
 #include <array>
@@ -85,15 +86,7 @@ void place_battery(const World& state) {
     if (!tree && !arena) return;
     auto* record = find_record(tree ? 57 : 94, 0);
     if (!record || record->y == hidden) return;
-    if (tree) {
-        record->x = 8792;
-        record->y = -15391;
-        record->z = 7372;
-    } else {
-        record->y = -21731;
-    }
-    auto move = reinterpret_cast<void (*)(int, int, int, int)>(game->address("Nu3D::Link::SetPositionRawAndCommit"));
-    move(record->link, record->x, record->y, record->z);
+    move_pickup(*game, *record, tree ? Point{8792, -15391, 7372} : Point{record->x, -21731, record->z});
 }
 
 void bind_checks(const World& state) {
@@ -197,6 +190,7 @@ void geometry() {
     const int file = game->file();
     std::lock_guard lock(world_mutex);
     visit = {};
+    forget_npcs();
     if (!world.ready || !save_binding_ready() || file < 1 || file > 15) {
         native_geometry();
         return;
@@ -216,6 +210,7 @@ void geometry() {
     // The HUD plays the five-toy sound when its previous displayed count differs from five.
     if (visit.toys) game->at<int>("Toy2::g_unk830E38") = received_toys(world);
     place_battery(world);
+    place_npcs(*game, world);
 }
 
 void collect_toy(Actor* actor, int mode) {

@@ -272,7 +272,7 @@ int feed_mode(const World& state) {
         const auto found = state.local.find(key);
         if (found != state.local.end() && in_range(*found, 0, 3)) return found->get<int>();
     }
-    return state.option("on_screen_item_feed");
+    return 3; // Both.
 }
 
 void reset_item_feed() {

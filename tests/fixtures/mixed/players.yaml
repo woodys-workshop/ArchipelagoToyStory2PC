@@ -7,7 +7,8 @@ Toy Story 2:
   coinsanity_received_bundle_size: 10
   hamm_checks: shopsanity
   hamm_shop_items: 3
-  rexsanity: hide_n_seek
+  rexsanity: true
+  npc_shuffle: hide_n_seek
   boss_souls: true
   require_final_showdown_souls: true
   require_woody_jessie_souls: both

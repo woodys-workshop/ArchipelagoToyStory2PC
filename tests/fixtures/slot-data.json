@@ -1,8 +1,8 @@
 {
   "generator": {
     "archipelago": "0.6.8",
-    "world_version": "4.0.2",
-    "apworld_sha256": "8b8d910dfec0544b9d8f7d306bc0e48ff2401c00cf5244e544e3432f3ce5610b",
+    "world_version": "4.1.0",
+    "apworld_sha256": "f4e89bf48b64546ecca96d335746d2bf15b5ce6f427b0eea5921b2e7967a4a4e",
     "solo_seed": 20261128,
     "mixed_seed": 20261129
   },
@@ -47,6 +47,12 @@
     "green_laser_sanity": 0,
     "rexsanity": 0,
     "rex_spots": {},
+    "npc_shuffle": 0,
+    "keep_race_givers_home": 0,
+    "npc_spots": {},
+    "racing_parts_sanity": 0,
+    "racing_parts_bundle_size": 1,
+    "race_giver_reward_hint": 1,
     "hint_block_sanity": 0,
     "npc_souls": 0,
     "missing_toy_souls": 0,
@@ -103,11 +109,11 @@
     "turn_debug_off": 0,
     "seed_name": "94346551831541302589",
     "filler_replaced_with_traps": 0,
-    "cutscene_trap_weight": 1,
-    "narrow_vision_trap_weight": 1,
-    "damage_buzz_trap_weight": 1,
-    "freeze_buzz_trap_weight": 1,
-    "invincible_enemies_trap_weight": 1
+    "cutscene_trap_weight": 0,
+    "narrow_vision_trap_weight": 0,
+    "damage_buzz_trap_weight": 0,
+    "freeze_buzz_trap_weight": 0,
+    "invincible_enemies_trap_weight": 0
   },
   "mixed_changes": {
     "game_mode": 1,
@@ -126,11 +132,23 @@
       "Airport Infiltration": [17, 33, 50], "Tarmac Trouble": [21, 41, 62]
     },
     "coin_wallet": 0,
-    "rexsanity": 2,
+    "rexsanity": 1,
     "rex_spots": {
-      "Andy's House": 5, "Andy's Neighborhood": 1, "Construction Yard": 2,
-      "Alleys and Gullies": 2, "Al's Toy Barn": 4, "Al's Space Land": 3,
-      "Elevator Hop": 2, "Al's Penthouse": 1, "Airport Infiltration": 3, "Tarmac Trouble": 3
+      "Andy's House": 3, "Construction Yard": 3, "Al's Space Land": 2, "Elevator Hop": 1,
+      "Al's Penthouse": 1, "Airport Infiltration": 3, "Tarmac Trouble": 4
+    },
+    "npc_shuffle": 2,
+    "npc_spots": {
+      "Andy's House": {"hamm": "rex5", "mt": "mt", "potato": "rex4", "rex": "rex3"},
+      "Andy's Neighborhood": {"hamm": "rex5", "mt": "rex", "rex": "mt"},
+      "Construction Yard": {"hamm": "hamm", "mt": "race", "potato": "rex4", "rex": "rex3", "race": "rex1"},
+      "Alleys and Gullies": {"hamm": "rex3", "mt": "mt", "rex": "hamm", "race": "race"},
+      "Al's Toy Barn": {"hamm": "rex5", "mt": "rex", "potato": "rex3", "rex": "mt"},
+      "Al's Space Land": {"hamm": "rex", "mt": "rex3", "rex": "rex2"},
+      "Elevator Hop": {"hamm": "rex5", "mt": "mt", "potato": "potato", "rex": "rex1"},
+      "Al's Penthouse": {"hamm": "rex5", "mt": "race", "rex": "rex1", "race": "mt"},
+      "Airport Infiltration": {"hamm": "rex1", "mt": "hamm", "potato": "mt", "rex": "rex3", "race": "race"},
+      "Tarmac Trouble": {"hamm": "rex1", "mt": "rex", "rex": "rex4"}
     },
     "boss_souls": 1,
     "require_final_showdown_souls": 1,

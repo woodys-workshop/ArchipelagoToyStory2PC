@@ -26,6 +26,8 @@ if not len(RANGES) == NUMBERS.count("{") == NUMBERS.count('"') / 2:
     raise ValueError("a row of numbers[] in src/slot.cpp was not read")
 ARRAYS, OBJECTS = re.findall(r"for \(auto key : \{(.+?)\}\)", SLOT)
 REQUIRED = {*RANGES, *re.findall(r'"(\w+)"', ARRAYS + OBJECTS), "seed_name"}
+# The client does not read these keys and behaves as with these values. An archive with another value needs client code.
+RANGES.update(dict.fromkeys(("skip_cutscenes", "quick_loads", "remembered_shortcuts"), (1, 1)), on_screen_item_feed=(3, 3))
 MISSION_CATEGORIES = ("race", "hamm", "boss", "hidden", "missing_toys", "potato_head")
 
 
@@ -53,7 +55,7 @@ def assignments(node):
 def read_modules(path):
     with open_apworld(path) as (archive, version):
         modules = {name: ast.parse(archive.read(f"toystory2/{name}.py")) for name in
-                   ("__init__", "items", "locations", "logic_data", "missions", "options", "souls")}
+                   ("__init__", "items", "locations", "logic_data", "missions", "npc_shuffle", "options", "souls")}
     world = next(node for node in modules["__init__"].body if getattr(node, "name", None) == "ToyStory2World")
     return modules, world, version
 
@@ -126,12 +128,12 @@ def read_registry(modules, world):
     item_ids = {k.value: relative_id(row.args[0], "BASE_ID", base) for k, row in zip(items.keys, items.values)}
     souls = tables["souls"]["SOULS"].elts
     equal("soul groups", dict(Counter(s.args[1].id for s in souls)),
-          {"NPC": 21, "TOY": 10, "ENEMY": 12, "LOCK": 1, "MINIBOSS": 10, "BOSS": 4})
+          {"NPC": 21, "TOY": 10, "ENEMY": 24, "LOCK": 1, "MINIBOSS": 10, "BOSS": 4})
     soul_start = base + literal("souls", "SOUL_ID_OFFSET")
     soul_prefix = literal("souls", "SOUL_PREFIX")
     for index, row in enumerate(souls):
         item_ids[soul_prefix + row.args[0].value] = soul_start + index
-    equal("item offsets", {i - base for i in item_ids.values()}, set(range(94)) | set(range(100, 158)))
+    equal("item offsets", {i - base for i in item_ids.values()}, set(range(98)) | set(range(100, 170)) | set(range(200, 204)))
 
     fixed = defaultdict(set)
     loc_ids = {}
@@ -179,6 +181,12 @@ def read_registry(modules, world):
         for slot in range(1, shop_stock + 1):
             loc_ids[f"{level} - Hamm's Shop - Slot {slot}"] = shop_base + li * shop_stride + slot - 1
 
+    # src/slot.cpp expects these NPCs in npc_spots besides Hamm, the Missing Toys giver and Rex of every level.
+    equal("levels[] in src/slot.cpp: the levels whose Mr. Potato Head and whose race giver NPC Shuffle moves",
+          (list(literal("npc_shuffle", "POTATO_PART")), list(literal("npc_shuffle", "RACE_GIVER"))),
+          (["Andy's House", "Construction Yard", "Al's Toy Barn", "Elevator Hop", "Airport Infiltration"],
+           ["Construction Yard", "Alleys and Gullies", "Al's Penthouse", "Airport Infiltration"]))
+
     cats = tables["missions"]["CATEGORIES"].elts
     equal("mission categories", tuple(row.args[0].value for row in cats), MISSION_CATEGORIES)
     parts = literal("missions", "POTATO_PART")
@@ -200,6 +208,10 @@ def read_registry(modules, world):
         item_groups[group] = sorted(literal("items", key))
     toy_bundles = literal("items", "TOY_BUNDLE_NAME")
     item_groups["Missing Toys"] = sorted([*toy_bundles, *toy_bundles.values()])
+    part_bundles = literal("items", "RACING_PART_BUNDLE")
+    item_groups["Racing Parts"] = sorted([*part_bundles, *part_bundles.values()])
+    equal("item groups", {key.value for key in assignments(world)["item_name_groups"].keys}, set(item_groups))
+    equal("the world declares location groups", "location_name_groups" in ast.dump(modules["__init__"]), False)
     item_groups["Everything"] = sorted(item_ids)
     package = {"item_name_groups": dict(sorted(item_groups.items())), "item_name_to_id": item_ids,
                "location_name_groups": {"Everywhere": sorted(loc_ids)}, "location_name_to_id": loc_ids}
@@ -208,7 +220,7 @@ def read_registry(modules, world):
     names = {key: package[key] for key in ("item_name_to_id", "location_name_to_id")}
     digest = sha256(json.dumps(names, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
     equal("client catalog hash", digest, CATALOG_HASH)
-    equal("unique item and location IDs", (len(set(item_ids.values())), len(set(loc_ids.values()))), (152, 1978))
+    equal("unique item and location IDs", (len(set(item_ids.values())), len(set(loc_ids.values()))), (172, 1978))
     return package, fixed, coins
 
 
@@ -253,11 +265,10 @@ def check_slot_data(sd, keys, item_ids):
     for key, (low, high) in RANGES.items():
         if key in sd and (type(sd[key]) is not int or not low <= sd[key] <= high):
             raise ValueError(f"{key} must be an integer from {low} to {high}")
-    if "omit_souls" in keys:
-        names = sd["omit_souls"]
-        if not isinstance(names, list) or not all(isinstance(n, str) and "Soul of " + n in item_ids for n in names):
-            raise ValueError("omit_souls must be a list of bare soul names from the item catalog")
-        equal("sorted unique omit_souls", names, sorted(set(names)))
+    names = sd["omit_souls"]
+    if not isinstance(names, list) or not all(isinstance(n, str) and "Soul of " + n in item_ids for n in names):
+        raise ValueError("omit_souls must be a list of bare soul names from the item catalog")
+    equal("sorted unique omit_souls", names, sorted(set(names)))
 
 
 def check_packets(packets, keys, package, fixed, coins):
@@ -275,7 +286,7 @@ def check_packets(packets, keys, package, fixed, coins):
                 continue
             sd = packet["slot_data"]
             check_slot_data(sd, keys, item_ids)
-            omitted = sd.get("omit_souls", [])
+            omitted = sd["omit_souls"]
             expected = active_locations(sd, package["location_name_to_id"], fixed, coins)
             active = packet["missing_locations"] + packet["checked_locations"]
             equal("active ID count including both lists", len(active), len(expected))
@@ -301,14 +312,21 @@ def check_fixtures(keys, package, fixed, coins):
     fixtures = json.loads((HERE / "fixtures/slot-data.json").read_text(encoding="utf-8"))
     solo = fixtures["solo"]
     mixed = {**solo, **fixtures["mixed_changes"]}
-    if "omit_souls" in keys:
-        equal("mixed fixture effective omit_souls", mixed["omit_souls"], ["Jessie", "Stinky Pete", "Zurg"])
+    equal("mixed fixture effective omit_souls", mixed["omit_souls"], ["Jessie", "Stinky Pete", "Zurg"])
     for sd, count in ((solo, 118), (mixed, 320)):
-        if "omit_souls" not in keys:
-            sd.pop("omit_souls")
         check_slot_data(sd, keys, package["item_name_to_id"])
         active = active_locations(sd, package["location_name_to_id"], fixed, coins)
         equal(f"{sd['seed_name']} active locations", len(active), count)
+
+
+def check_boxes(path):
+    """The client's box table equals BOXES of docs/ts2.lua. Its order is the order of the room's "b" entries."""
+    with open_apworld(path) as (archive, _):
+        script = archive.read("toystory2/docs/ts2.lua").decode("utf-8")
+    table = script[script.index("local BOXES = {"):script.index("M.BOX_COUNT")]
+    theirs = re.findall(r"\{\s*(\d+),\s*(\d+),\s*\d+\s*\}", re.sub(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", "", table, flags=re.S))
+    ours = re.search(r"constexpr int boxes\[\]\[2\] = \{(.+?)\};", (HERE.parent / "src/extras.cpp").read_text(encoding="utf-8"), re.S)[1]
+    equal("remembered boxes as (level file, box)", theirs, re.findall(r"\{(\d+), (\d+)\}", ours))
 
 
 def main():
@@ -321,14 +339,16 @@ def main():
     part = "archive"
     try:
         modules, world, version = read_modules(args.archive)
-        options, keys = read_options(modules["options"], world)
         part = "slot data that the client reads"
+        options, keys = read_options(modules["options"], world)
         check_options(options, keys)
+        part = "remembered boxes"
+        check_boxes(args.archive)
         part = "catalog"
         package, fixed, coins = read_registry(modules, world)
         part = "room fixtures"
         check_fixtures(keys, package, fixed, coins)
-        print(f"{args.archive}: APWorld {version}, 152 items, 1978 locations, "
+        print(f"{args.archive}: APWorld {version}, {len(package['item_name_to_id'])} items, {len(package['location_name_to_id'])} locations, "
               f"{len(options)} declared YAML options, {len(keys)} slot_data keys")
         print("Room fixtures: 118 solo and 320 mixed-slot locations")
         print(f"DataPackage checksum: {PACKAGE_CHECKSUM}")

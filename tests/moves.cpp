@@ -273,6 +273,27 @@ static void test_freeze(Game& game) {
     actor.flags = 0;
 }
 
+static void test_penthouse_race(Game& game) {
+    World state = ready_world({{"npc_shuffle", 1}, {"npc_spots", {{"Al's Penthouse", {{"race", "rex"}}}}}});
+    auto frame = [&](int level, bool moved) {
+        file = level;
+        moves_frame(game, state, false);
+        assert(gates[PenthouseRace].active == moved);
+        moves_frame(game, state, true);
+        assert(!gates[PenthouseRace].active);
+    };
+    frame(11, true);
+    frame(13, false);
+    transition = 2; // A race survives a death.
+    frame(11, true);
+    transition = 0;
+    state.options["npc_spots"]["Al's Penthouse"]["race"] = "race";
+    frame(11, false);
+    state.options = {{"npc_shuffle", 0}, {"npc_spots", Json::object()}};
+    frame(11, false);
+    file = 1;
+}
+
 static void test_gate_cleanup(Game& game) {
     World inactive;
     for (bool teardown : {false, true}) for (Gate conflict : {DoubleJump, FreezeJump}) {
@@ -442,8 +463,8 @@ static void test_movie_playback() {
         } else if (!fix_skip && !mpeg) by_id(id + 10);
     };
     native_clear_screen = [] {};
-    for (bool skip : {false, true}) for (bool fix : {false, true}) for (int disabled : {0, 1, 7}) {
-        world = ready_world({{"skip_cutscenes", skip ? 1 : 0}});
+    for (bool fix : {false, true}) for (int disabled : {0, 1, 7}) {
+        world = ready_world();
         std::fill(std::begin(save_data), std::end(save_data), 0);
         mpeg = preference = disabled;
         checked_player = {transition_entry, &mpeg, by_id};
@@ -469,7 +490,8 @@ static void test_movie_playback() {
             assert(watched_movies()[id] && mpeg == disabled && !forced_movie_playing);
         };
         enter(1, 1, false);
-        movie(1, 0, !skip, !skip && !fix && !disabled);
+        assert(watched_movies()[14] && watched_movies()[16] && !watched_movies()[15]); // The map marks every film but the final sequence.
+        movie(1, 0, false, false);
         enter(1, 1, true); // Watched regular intro.
         movie(1, 0, true, !disabled);
         assert(spent == 1 && !movie_trap_pending(world));
@@ -477,7 +499,7 @@ static void test_movie_playback() {
         movie(1, 0, false, false);
 
         enter(3, 6, false); // Native force on an ordinary victory does not make it a trap.
-        movie(3, 30, !skip, !skip && !fix && !disabled);
+        movie(3, 30, false, false);
         enter(3, 6, true); // Bombs Away uses story ID 3, not its level file number.
         watched_movies()[3] = 1;
         boss_clear_screen();
@@ -537,6 +559,7 @@ int main() {
     test_spin_controls(game, world);
     test_weapon_hud(game, world);
     test_freeze(game);
+    test_penthouse_race(game);
     test_gate_cleanup(game);
     test_falls(game);
     test_map_receipts(game);
