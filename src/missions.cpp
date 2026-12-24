@@ -96,7 +96,7 @@ void add_reward(NpcDialogue& page, const World& state, const std::string& name, 
     if (!complete) page.reward = state.active(name);
     if (page.reward) page.scouts.push_back(page.reward);
     if (const Id star = mission_star_for_event(state, name); star && state.active_ids.count(star)) {
-        if (!complete) page.prompt += localized(russian, " you also earn a ^mission star^.", u" ты также получишь ^звезду миссии^.");
+        page.star = localized(russian, " you also earn a ^mission star^.", u" ты также получишь ^звезду миссии^.");
         if (page.hint_mode && !state.checked_ids.count(star)) page.scouts.push_back(star);
     }
 }
@@ -211,26 +211,28 @@ void native_dialogue(Game& game, const World& state, NpcDialogue& page) {
                                  : localized(russian, " room offline.", u" нет связи с сервером.");
         } else if (russian) {
             const auto& reward = it->second;
-            text += russian_subtitle(u" награда для игрока ") + std::to_string(reward.player);
+            text += state.standalone ? russian_subtitle(u" тебя ждёт награда")
+                                     : russian_subtitle(u" награда для игрока ") + std::to_string(reward.player);
             if (page.class_only) {
                 std::u16string_view label = u"обычный предмет";
                 if (reward.label == "progressive item") label = u"важный предмет";
                 else if (reward.label == "useful item") label = u"полезный предмет";
                 text += " - ^" + russian_subtitle(label) + "^";
             }
-            text += '.';
+            text += '.' + page.star;
         } else {
             const auto& reward = it->second;
             auto who = "player " + std::to_string(reward.player);
             if (state.command_room) who = subtitle_name(state.command_room->player_name(reward.player), game.region);
+            if (state.standalone) who.clear();
             auto label = subtitle_name(reward.label, game.region);
-            text += " the reward for ";
-            const std::string verb = " is ^";
+            text += who.empty() ? " the reward" : " the reward for ";
+            const std::string verb = " is ^", end = "^." + page.star;
             // Two wrapped rows consume at least 36 source columns: 2*250+36+1 fits the native 540 bytes.
-            const auto budget = 250 - text.size() - verb.size() - 2; // Reserve the closing "^.".
+            const auto budget = 250 - text.size() - verb.size() - end.size();
             fit_name(who, budget - std::min(label.size(), budget / 2));
             fit_name(label, budget - who.size());
-            text += who + verb + label + "^.";
+            text += who + verb + label + end;
         }
     }
     if (text == page.subtitle) return;

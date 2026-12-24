@@ -18,9 +18,9 @@ constexpr VideoRoute video_routes[] = {
     {"Al's Penthouse - Missing Toys Token", "Missing Toys Token - Al's Penthouse", "Al's Penthouse", "", {"Visor and Laser and Double Jump", "", "", ""}, {{"Soul of Jessie", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
     {"Al's Penthouse - Race Token", "Race Token - Al's Penthouse", "Al's Penthouse", "", {"Ledge Grab", "Double Jump", "", ""}, {{"Soul of Bullseye", "npc_souls"}}},
     {"Al's Penthouse - Talk to Rex", "Talk to Rex - Al's Penthouse", "Al's Penthouse", "", {"", "", "", ""}, {{"Soul of Rex", "npc_souls"}}},
-    {"Andy's House - Talk to Rex - Hiding Spot 1", "Talk to Rex - Andy's House - Hiding Spot 1", "Andy's House", "Crib", {"(Double Jump or Ledge Grab) and Push and Pole Climb and Rope Sliding and Visor", "Double Jump or (Ledge Grab and Pole Climb and Push)", "", ""}, {{"Soul of Rex", "npc_souls"}}},
-    {"Andy's House - Talk to Rex - Hiding Spot 2", "Talk to Rex - Andy's House - Hiding Spot 2", "Andy's House", "Attic", {"Pole Climb and (Double Jump or (Push and Ledge Grab))", "", "", ""}, {{"Soul of Rex", "npc_souls"}}},
-    {"Al's Penthouse - Talk to Rex - Hiding Spot 2", "Talk to Rex - Al's Penthouse - Hiding Spot 2", "Al's Penthouse", "Bathroom", {"Laser and Stomp and Double Jump and Ledge Grab", "Double Jump and Ledge Grab and Stomp", "", ""}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
+    {"Andy's House - Hiding Spot 1", "Talk to Rex - Andy's House - Hiding Spot 1", "Andy's House", "Crib", {"(Double Jump or Ledge Grab) and Push and Pole Climb and Rope Sliding and Visor", "Double Jump or (Ledge Grab and Pole Climb and Push)", "", ""}, {{"Soul of Rex", "npc_souls"}}},
+    {"Andy's House - Hiding Spot 2", "Talk to Rex - Andy's House - Hiding Spot 2", "Andy's House", "Attic", {"Pole Climb and (Double Jump or (Push and Ledge Grab))", "", "", ""}, {{"Soul of Rex", "npc_souls"}}},
+    {"Al's Penthouse - Hiding Spot 2", "Talk to Rex - Al's Penthouse - Hiding Spot 2", "Al's Penthouse", "Bathroom", {"Laser and Stomp and Double Jump and Ledge Grab", "Double Jump and Ledge Grab and Stomp", "", ""}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
     {"Al's Penthouse - Race Token - hamm", "Race Token - Al's Penthouse - Hamm's Spot", "Al's Penthouse", "Hamm's Spot", {"Laser and Stomp and Double Jump and Ledge Grab", "Double Jump and Ledge Grab and Stomp", "", ""}, {{"Soul of Bullseye", "npc_souls"}}},
 };
 constexpr const char* video_sheet_urls[] = {

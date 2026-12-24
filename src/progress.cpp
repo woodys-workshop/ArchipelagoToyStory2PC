@@ -192,7 +192,7 @@ void end_of_card() {
     display_card(*reinterpret_cast<const int*>(stack + 0x14), *reinterpret_cast<int*>(stack + 0x44));
 }
 
-bool leaving_title, claimed, stopped, show_start_ap;
+bool leaving_title, claimed, stopped, show_start_ap, standalone;
 
 void reset_progress() {
     auto* save = reinterpret_cast<void*>(map_game->address("SaveManager::g_save0Data"));
@@ -245,6 +245,7 @@ void title_choice(int& next, const char*& text) {
         std::lock_guard lock(world_mutex);
         ready = world.ready;
         online = world.online;
+        standalone = world.standalone;
     }
     const bool loaded = map_game->at<int>("Toy2::g_saveLoaded") != 0;
     if (claimed && !ready) {
@@ -293,7 +294,11 @@ void title_entry(int y, const char* text, int alpha) {
     const bool russian = map_game->region == "russian";
     const char* footer = russian ? "c " TS2AP_VERSION : "v " TS2AP_VERSION; // The Russian font renders 'c' as 'В'.
     if (map_game->bad_ini) footer = russian ? "oxibka ini" : "bad ini"; // Ошибка ИНИ
+    // On the US disc and four others, the cursor arrows cover part of an entry longer than 13 characters.
     if (show_start_ap) text = russian ? "rsaqs ap" : "start ap"; // Старт АП
+    if (show_start_ap && standalone) text = russian ? "rsaqs qaneo" : "start rando"; // Старт рандо
+    if (claimed && !show_start_ap) text = russian ? "pqoeolgisz ap" : "resume ap"; // Продолжить АП
+    if (claimed && !show_start_ap && standalone) text = russian ? "pqoeolgisz" : "resume rando"; // Продолжить
     native_menu_text(y, text, alpha);
     draw_text(footer, 232, 160);
 }

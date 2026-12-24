@@ -65,8 +65,8 @@ def routes(archive):
 
     for level, row in spots("rex_spots", "REX_SPOTS", "RexSpot"):
         spot = f"Hiding Spot {row[0]}"
-        key = f"{level} - Talk to Rex - {spot}"
-        yield key, names.get(key, f"Talk to Rex - {level} - {spot}"), level, row[1], row[2:6], required_souls(*row[6:])
+        sheet = names.get(f"{level} - Talk to Rex - {spot}", f"Talk to Rex - {level} - {spot}")
+        yield f"{level} - {spot}", sheet, level, row[1], row[2:6], required_souls(*row[6:])
 
     # A race giver on another NPC's spot or a hiding spot has a row of his own. The sheet names it without the hiding area.
     for level, row in spots("race_spots", "RACE_SPOTS", "RaceSpot"):

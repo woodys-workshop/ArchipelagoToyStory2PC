@@ -240,8 +240,7 @@ void offers(Game& game) {
     w.outgoing.assign(128, Json{{"cmd", "Say"}});
     talk(game, w, 1);
     assert(w.npc_scouts.empty());
-    assert(!w.npc_dialogue.shop && last_text.find("^five^ ^sheep^.") != last_text.npos);
-    assert(last_text.find("^mission star^.") != last_text.npos && last_text.find("waiting for the room") != last_text.npos);
+    assert(!w.npc_dialogue.shop && last_text == "bring back my ^five^ ^sheep^. waiting for the room...");
     w.outgoing.clear();
     frame(game, w);
     expect_scout(w, {30}, 0);
@@ -262,7 +261,7 @@ void offers(Game& game) {
     w.npc_rewards[30] = {"1 Life", 9, false};
     talk(game, w, 1, 11); // A hand-in names the reward without publishing a hint.
     expect_scout(w, {30}, 0);
-    assert(last_text.find("pick up your reward.") != last_text.npos && last_text.find("player 9 is ^1 life^.") != last_text.npos);
+    assert(last_text == "thanks for finding my ^five^ ^sheep^! pick up your reward. the reward for player 9 is ^1 life^. you also earn a ^mission star^.");
     talk(game, w, 1);
     expect_scout(w, {300}, 2);
     assert(!w.npc_dialogue.reward);
@@ -330,27 +329,24 @@ void late_reward(Game& game) {
     w.npc_scouts.clear();
     w.outgoing.clear();
     missions_frame(game, w, false);
-    assert(last_text.find("room offline.") != last_text.npos && cells == first_cells && reader == first_reader);
+    assert(last_text == "thanks for finding my ^ear^! room offline." && cells == first_cells && reader == first_reader);
     assert(font == 0x100 && column == 23 && !row && scroll == -36 && !mode);
     missions_frame(game, w, true);
     assert(w.outgoing.empty());
     w.online = true;
     w.command_room = std::make_shared<CommandRoom>();
-    w.command_room->aliases[8] = u8"R^enÉ";
+    w.command_room->aliases[8] = u8"R^enÉ of Sector Four"; // With this name the item starts the second page.
     frame(game, w);
     assert(w.outgoing.size() == 1 && w.outgoing[0] == scout);
     assert(last_text.find("waiting for the room...") != last_text.npos && cells == first_cells && reader == first_reader);
     w.outgoing.clear();
-    jump();
-    jump();
     jump();
     assert(mode == 2);
 
     const int before = wraps;
     w.npc_rewards[40] = {"useful item", 8, false};
     missions_frame(game, w, false); // The reward arrives before the final Jump on the waiting message.
-    assert(last_text.find("the reward for r?en? is ^useful item^.") != last_text.npos);
-    assert(last_text.find("^mission star^.") != last_text.npos);
+    assert(last_text.find("the reward for r?en? of sector four is ^useful item^. you also earn a ^mission star^.") != last_text.npos);
     assert(reader == reinterpret_cast<std::uintptr_t>(wrapped) && row == 0 && column == 0 && scroll == -72 && !font && !mode);
     assert(std::all_of(cells.begin(), cells.end(), [](auto c) { return c == 0x20; }));
     jump();
@@ -471,6 +467,7 @@ void reward_names(Game& game) {
     w.command_room = std::make_shared<CommandRoom>();
     const std::string owner = "star conductor \x8fmusicpeer\x90 is ^";
     const std::string item = "stop at the affected part and melt quickly - madness udine quarter";
+    const std::string star = "^. you also earn a ^mission star^.";
     w.npc_rewards[40] = {item, 8, false};
     part = 1;
     talk(game, w, 31);
@@ -478,7 +475,6 @@ void reward_names(Game& game) {
     w.command_room->aliases[8] = "Star Conductor (MusicPeer)";
     frame(game, w);
     assert(last_text.find(owner + item + "^.") != last_text.npos);
-    assert(last_text.find("^mission star^.") != last_text.npos);
     w.outgoing.clear();
     const std::string long_item = item + " followed by the extended version of the original song";
     w.npc_rewards[40].label = long_item;
@@ -493,18 +489,18 @@ void reward_names(Game& game) {
         assert(last_text.find("star conductor ?musicpeer? is ^???" "!???" ">??^.") != last_text.npos);
     }
     game.region.clear();
-    w.options["missions"] = Json::array();
     w.npc_rewards[40].label = std::string(512, 'X');
     w.command_room->aliases[8] = std::string(256, 'A');
     talk(game, w, 31);
-    assert(last_text.size() == 250 && last_text.find("^mission star^") == last_text.npos);
+    assert(last_text.size() == 250);
     assert(last_text.find(std::string(30, 'a') + " " + std::string(30, 'a')) != last_text.npos);
     assert(last_text.find("... is ^") != last_text.npos);
     assert(last_text.find(std::string(30, 'x') + " " + std::string(30, 'x')) != last_text.npos);
-    assert(last_text.substr(last_text.size() - 5) == "...^.");
+    assert(last_text.substr(last_text.size() - star.size() - 3) == "..." + star);
     w.npc_rewards[40].label = std::string("^Map\0", 5) + u8"\t\n~Width🌟^";
+    w.standalone = true; // The Standalone Randomizer names no player.
     frame(game, w);
-    assert(last_text.find("^?map ?width??^.") != last_text.npos);
+    assert(last_text == "bring back my ^ear^. the reward is ^?map ?width??" + star);
     assert(w.outgoing.empty() && part == 1 && dialog == 1 && subtitles == 1);
 
     game.region = "russian";
@@ -512,11 +508,12 @@ void reward_names(Game& game) {
     w.npc_rewards[40].label = "filler item";
     part = -1;
     talk(game, w, 31);
-    const auto prompt = russian_subtitle(u"спасибо, что нашёл ^ухо^! награда для игрока 8");
-    assert(w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" - ^обычный предмет^."));
+    const auto prompt = russian_subtitle(u"спасибо, что нашёл ^ухо^!");
+    assert(w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" тебя ждёт награда - ^обычный предмет^. ты также получишь ^звезду миссии^."));
+    w.standalone = false;
     w.options["potato_head_reward_hint"] = 1;
     talk(game, w, 31);
-    assert(!w.npc_dialogue.class_only && last_text == prompt + ".");
+    assert(!w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" награда для игрока 8. ты также получишь ^звезду миссии^."));
     const int before = wraps;
     w.npc_rewards[40].label = "An Artificial Flower Has No Right to Wilt";
     w.command_room.reset();
@@ -569,7 +566,7 @@ void races(Game& game) {
     talk(game, w, 29);
     expect_scout(w, {10, 100}, 2);
     assert(w.npc_dialogue.reward == 10 && !w.npc_dialogue.class_only);
-    assert(last_text == "race me for ^3^ laps around the car. you also earn a ^mission star^. waiting for the room...");
+    assert(last_text == "race me for ^3^ laps around the car. waiting for the room...");
     for (int state : {0, 2, 3}) { // Every other line of the giver stays native.
         racing = state;
         const int before = wraps;
@@ -612,7 +609,7 @@ void races(Game& game) {
     talk(game, w, 26);
     expect_scout(w, {20, 200}, 2);
     assert(racing == -1 && w.npc_dialogue.reward == 20);
-    assert(last_text == "i can't race without my ^5 wrenches^. you have ^4^. you also earn a ^mission star^. waiting for the room...");
+    assert(last_text == "i can't race without my ^5 wrenches^. you have ^4^. waiting for the room...");
     game.region = "russian";
     talk(game, w, 26);
     assert(last_text.find(russian_subtitle(u"без моих ^5 ключей^ гонки не будет. у тебя ^4^.")) == 0);

@@ -286,6 +286,10 @@ static void dialogue(Game& game) {
     Page unaliased;
     assert(visible_message(unaliased));
     assert(row_text(unaliased.entries[1].lines[0]) == "slot 1, 12 coins: player 8's named progression");
+    world.standalone = true; // The Standalone Randomizer names no player.
+    Page unowned;
+    assert(visible_message(unowned) && row_text(unowned.entries[1].lines[0]) == "slot 1, 12 coins: named progression");
+    world.standalone = false;
     world.command_room->aliases[8] = std::string(256, 'x');
     world.npc_rewards[1].label.assign(512, 'Y');
     Page long_entry;
@@ -330,6 +334,9 @@ static void dialogue(Game& game) {
     subtitle_anim = 4096;
     world.command_room->aliases.erase(8);
     step("for: player 8 waiting");
+    world.standalone = true;
+    step("waiting");
+    world.standalone = false;
     world.command_room.reset();
     step("waiting");
     world.npc_dialogue.class_only = false;

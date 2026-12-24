@@ -104,7 +104,7 @@ struct NpcDialogue {
     int coins = 0;
     Id reward = 0;
     bool class_only = false;
-    std::string prompt, subtitle;
+    std::string prompt, star, subtitle;
     std::vector<std::pair<Id, std::string>> rows;
     std::vector<Id> scouts;
 };
@@ -112,6 +112,7 @@ struct NpcDialogue {
 struct World {
     // ready: a validated slot with a bound profile. It stays set while the client reconnects; online does not.
     bool ready = false, online = false, finished = false, incoming_death = false;
+    bool standalone = false; // A Standalone Randomizer room (storage key ts2_standalone = 1): the player owns every item.
     int team = -1, slot = -1;
     std::string seed;
     Json options = Json::object(), local = Json::object(); // Validated slot_data; journaled profile data.

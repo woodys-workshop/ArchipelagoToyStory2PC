@@ -275,7 +275,7 @@ std::string npc(std::string_view check) {
 
 std::string place(std::string_view route) {
     const auto row = find_route(route);
-    if (row && *row->area) return std::string("Rex Hiding Spot ") + route.back() + " (" + row->area + ')';
+    if (row && *row->area) return std::string("Hiding Spot ") + route.back() + " (" + row->area + ')';
     return npc(route) + "'s Spot";
 }
 

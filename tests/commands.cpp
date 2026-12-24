@@ -254,7 +254,7 @@ void test_videos() {
     assert(has(house, "[video A] https://media.example/race") && has(house, "[video B] https://media.example/race2"));
     assert(has(house, "Use \"Jump\", then Spin") && !has(house, "Hard") && !has(house, "#private"));
     assert(!has(house, "javascript:") && !has(house, "file:") && !has(house, "insecure"));
-    assert(has(house, "Hiding Spot 1 (Crib)") && has(house, "Hiding Spot 2 (Attic)"));
+    assert(has(house, "\nAndy's House - Hiding Spot 1 (Crib) -- Base:") && has(house, "\nAndy's House - Hiding Spot 2 (Attic) -- Base:"));
     auto unhinted = run("/explain AH Talk to Rex");
     assert(has(unhinted, "Speak to Rex.\nRex has moved. To reveal where this level's NPCs are, use /hint_npcs Andy's House."));
     assert(!has(unhinted, "/rex2") && !has(unhinted, "Attic") && !has(unhinted, "Spot 2") && links.empty());
@@ -306,12 +306,12 @@ void test_videos() {
     assert(has(run("/explain goal"), "0/20") && !has(run("/explain goal"), "[video"));
     assert(has(run("/hint_npcs"), "Usage") && has(run("/hint_npcs Bombs Away!"), "Usage") && !state.local.contains("rex_hints"));
     assert(run("/hint_npcs AH") == "Andy's House:\nHamm: Hamm's Spot\nBo Peep: Bo Peep's Spot\n"
-                                   "Mr. Potato Head: Mr. Potato Head's Spot\nRex: Rex Hiding Spot 2 (Attic)");
+                                   "Mr. Potato Head: Mr. Potato Head's Spot\nRex: Hiding Spot 2 (Attic)");
     auto hinted = run("/explain AH Talk to Rex");
-    assert(has(hinted, "Rex is at Rex Hiding Spot 2 (Attic).") && has(hinted, "/rex2") && !has(hinted, "/rex1"));
+    assert(has(hinted, "Rex is at Hiding Spot 2 (Attic).") && has(hinted, "/rex2") && !has(hinted, "/rex1"));
     assert(!has(run("/explain AP Talk to Rex"), "Bathroom")); // Each level has its own hint.
     assert(run("/hint_rex ap") == "Al's Penthouse:\nHamm: Bullseye's Spot\nJessie: Jessie's Spot\n"
-                                  "Rex: Rex Hiding Spot 2 (Bathroom)\nBullseye: Hamm's Spot");
+                                  "Rex: Hiding Spot 2 (Bathroom)\nBullseye: Hamm's Spot");
     assert(has(run("/explain AP Race Token"), "Bullseye is at Hamm's Spot.") && has(run("/explain AP Race Token"), "/penthouse-race"));
     assert(has(run("/explain AP Talk to Rex"), "/penthouse-rex") && has(run("/skipvideos AP"), "Al's Penthouse - Race Token - hamm (Hamm's Spot) -- Base:"));
     // Hamm and Bo Peep on each other's spots: each needs the route to that spot and only his or her own soul.

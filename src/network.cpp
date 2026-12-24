@@ -147,7 +147,7 @@ struct Room {
     Json rex_hints = Json::object();
     int login_feed = -1, sent_feed = -1;
     std::optional<std::uint64_t> feed_query; // Menu revision at the outstanding Get.
-    int remote_shortcuts = 0, player_slots = 0;
+    int remote_shortcuts = 0;
     bool remote_goal = false, storage_read = false;
     double own_death = 0; // The room echoes this client's DeathLink.
     unsigned deaths = 0;
@@ -209,7 +209,6 @@ struct Room {
             const Id slot = decimal(id);
             require(slot > 0 && slot <= max_slots && games.emplace(static_cast<int>(slot), text(s.at("game"))).second,
                     "Invalid slot ID");
-            player_slots += number(s.at("type")) == 1;
             if (auto members = s.find("group_members"); members != s.end()) {
                 const auto& group = array(*members, max_slots);
                 if (std::find(group.begin(), group.end(), staged.slot) != group.end())
@@ -243,6 +242,7 @@ struct Room {
         keys.push_back(feed_key); // Without a subscription, only our own feed writes can trigger a SetReply here.
         keys.push_back("_read_item_name_groups_Toy Story 2");
         keys.push_back("_read_location_name_groups_Toy Story 2");
+        keys.push_back("ts2_standalone");
         socket.send(Json::array({std::move(notify), {{"cmd", "Get"}, {"keys", keys}}}).dump());
     }
 
@@ -336,8 +336,7 @@ struct Room {
         for (size_t i = previous; i < world.receipts.size(); ++i) {
             const auto& item = world.receipts[i];
             HudLine line{{"Got "}, {display_name(true, staged.slot, item.item), item_color(item.flags)}};
-            // The only player of a room knows the sender: that player or the server.
-            if (player_slots != 1) line.insert(line.end(), {{" from "}, {player_name(item.player), HudColor::cyan}});
+            if (!world.standalone) line.insert(line.end(), {{" from "}, {player_name(item.player), HudColor::cyan}});
             if (!queue_overlay(world, OverlayCategory::received, line)) break;
         }
     }
@@ -467,6 +466,8 @@ struct Room {
         } else if (key == status_key) {
             remote_goal |= !value.is_null() && number(value, 0, status_goal) == status_goal;
             if (!live) command_room->lobby_ready = value == status_ready;
+        } else if (key == "ts2_standalone") {
+            staged.standalone = value == 1;
         }
     }
 

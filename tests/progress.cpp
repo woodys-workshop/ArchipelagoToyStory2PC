@@ -251,8 +251,9 @@ void title_menu() {
         choose(menu, "continue game", "start ap", footer);
         assert(connection == ConnectionMode::keep_online && !hooks && !claimed);
     }
-    choose(2, "continue game", "start ap", footer);
-    check(2, "start game", "start ap", footer);
+    world.standalone = true;
+    choose(2, "continue game", "start rando", footer);
+    check(2, "start game", "start rando", footer);
     assert(connection == ConnectionMode::retry && hooks && claimed && !save_loaded && !cursor && !saved_card && !live_progress && resets == 1);
     saved_card = live_progress = 3;
     selected_slot = "Toy202.sav";
@@ -264,8 +265,10 @@ void title_menu() {
     cursor = 6;
     saved_card = live_progress = 42;
     world.online = false;
-    choose(2, "continue game", "continue game", footer);
+    choose(2, "continue game", "resume rando", footer);
     assert(connection == ConnectionMode::retry && hooks && live_progress == 42 && resets == 1);
+    world.standalone = false;
+    check(0, "continue game", "resume ap", footer);
 
     world.ready = false; // Terminal refusal of a claimed profile.
     check(0, "continue game", "start game", footer);
@@ -290,16 +293,16 @@ void title_menu() {
     assert(save_record == profile_record && contents(saves / "Toy201.sav") == existing);
     live_progress = saved_card; // ShowSaveScreen reloads the record after the file menu.
     save_loaded = 1;
-    choose(4, "native continue", "native continue", "c " TS2AP_VERSION);
+    choose(4, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
     assert(connection == ConnectionMode::retry);
     selected_slot = "Toy207.sav";
     assert(load_profile(0) && connection == ConnectionMode::retry && save_record == other_record);
     live_progress = saved_card;
-    choose(2, "native continue", "native continue", "c " TS2AP_VERSION);
+    choose(2, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
     assert(live_progress == 7 && resets == 2);
 
     cursor = 8; // Level-select Cancel retains the Continue flag and the selected card.
-    choose(4, "native continue", "native continue", "c " TS2AP_VERSION);
+    choose(4, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
     selected_slot = "Toy201.sav";
     file_choice = FileChoice::cancelled_read;
     assert(!load_profile(0) && save_record == other_record && contents(saves / "Toy202.sav") == first_save);
@@ -315,7 +318,9 @@ void title_menu() {
     save_loaded = cursor = live_progress = 0; // Quit to Title, Game Over and credits reset native progress.
     save_record.fill(0);
     const auto fresh = save_record;
-    choose(4, "native start", "rsaqs ap", "c " TS2AP_VERSION);
+    check(0, "native start", "rsaqs ap", "c " TS2AP_VERSION);
+    world.standalone = true;
+    choose(4, "native start", "rsaqs qaneo", "c " TS2AP_VERSION);
     assert(!load_profile(0) && contents(saves / "Toy201.sav") == updated); // Forced Save from reset RAM.
     selected_slot = "Toy208.sav";
     assert(!load_profile(0) && !fs::exists(saves / "Toy208.sav"));
@@ -336,8 +341,8 @@ void title_menu() {
     assert(!load_profile(0) && !world.ready && claimed && save_loaded && save_record == other_record);
     assert(contents(saves / "Toy201.sav") == updated && contents(saves / "Toy207.sav") == other);
 
-    world.ready = true;
-    choose(5, "native continue", "native continue", "c " TS2AP_VERSION); // Movie Viewer reads the live save record.
+    world.ready = world.online = true;
+    choose(5, "native continue", "pqoeolgisz", "c " TS2AP_VERSION); // Movie Viewer reads the live save record.
     world.ready = false;
     native_start_text = "native start";
     check(next_screen, "native continue", "native start", "c " TS2AP_VERSION);

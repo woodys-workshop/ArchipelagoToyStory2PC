@@ -678,7 +678,7 @@ void handshake(const Config& config, Json options) {
         return Json{{"cmd", "ReceivedItems"}, {"index", index}, {"items", Json::array_t(count, gift)}};
     };
     net::RecordingSocket socket({});
-    auto connect = [&](Room& room, bool checked, std::initializer_list<Json> following = {}, int peer_type = 1) {
+    auto connect = [&](Room& room, bool checked, std::initializer_list<Json> following = {}) {
         room.packet({{"cmd", "RoomInfo"}, {"games", {game}}, {"datapackage_checksums", {{game, checksum}}},
                      {"seed_name", options.at("seed_name")}, {"password", false}});
         room.catalog = true;
@@ -687,7 +687,7 @@ void handshake(const Config& config, Json options) {
         const Json player{{"team", 0}, {"slot", 1}, {"name", config.player}, {"alias", config.player}};
         const Json peer{{"team", 0}, {"slot", 2}, {"name", "Peer"}, {"alias", "Peer"}};
         const Json slot{{"game", game}, {"name", config.player}, {"type", 1}};
-        const Json slots{{"1", slot}, {"2", {{"game", "Other Game"}, {"name", "Peer"}, {"type", peer_type}}}};
+        const Json slots{{"1", slot}, {"2", {{"game", "Other Game"}, {"name", "Peer"}, {"type", 1}}}};
         Json reply = Json::array({{{"cmd", "Connected"}, {"team", 0}, {"slot", 1}, {"players", {player, peer}}, {"slot_info", slots},
                                    {"slot_data", options}, {"checked_locations", checked ? Json::array({race}) : Json::array()},
                                    {"missing_locations", checked ? Json::array({hidden, star}) : Json::array({race, hidden, star})}}});
@@ -695,7 +695,7 @@ void handshake(const Config& config, Json options) {
         receive_messages(room, {reply});
     };
     const auto peer_key = "ts2_mission_ool_0_1_" + options.at("seed_name").get<std::string>();
-    auto activate = [&](Room& room, Json feed, std::set<Id> checked = {race}, Json history = nullptr) {
+    auto activate = [&](Room& room, Json feed, std::set<Id> checked = {race}, Json history = nullptr, Json standalone = nullptr) {
         const auto& requests = socket.sent.back();
         assert(requests[0].at("cmd") == "SetNotify" && requests[1].at("cmd") == "Get");
         const auto& notified = requests[0].at("keys");
@@ -705,7 +705,8 @@ void handshake(const Config& config, Json options) {
         assert(std::count(notified.begin(), notified.end(), room.shortcuts_key) == 1);
         assert(std::count(notified.begin(), notified.end(), room.boxes_key) == 1);
         auto storage = login_storage(room, marker, std::move(feed));
-        assert(!storage.at("keys").contains(peer_key));
+        assert(storage.at("keys").contains("ts2_standalone") && !storage.at("keys").contains(peer_key));
+        storage.at("keys").at("ts2_standalone") = standalone; // The Standalone Randomizer's server stores 1. A stock room has no such key.
         const auto writes = socket.sent.size();
         room.packet(storage);
         if (socket.sent.size() > writes) {
@@ -713,7 +714,7 @@ void handshake(const Config& config, Json options) {
             room.packet(sync_reply(room, writes));
         }
         room.activate(*connection_permission);
-        assert(world.online && world.ready && world.checked_ids == checked);
+        assert(world.online && world.ready && world.checked_ids == checked && world.standalone == (standalone == 1));
     };
     auto claims = [] { return committed_progress().local.at(move_effects::journal).at("1 Life").get<int>(); };
 
@@ -916,7 +917,7 @@ void handshake(const Config& config, Json options) {
         if (reopen) {
             Room empty{fresh, socket, client_id};
             connect(empty, false);
-            activate(empty, nullptr, {});
+            activate(empty, nullptr, {}, nullptr, 0); // Only the value 1 marks a Standalone Randomizer room.
             world = {}; // This profile predates the race check and all four items.
         }
         Room room{fresh, socket, client_id};
@@ -936,10 +937,10 @@ void handshake(const Config& config, Json options) {
     check_split("restored-history", true, true);
 
     world = {};
-    const Config alone = installation(config, "one-player");
+    const Config alone = installation(config, "standalone");
     Room only{alone, socket, client_id};
-    connect(only, true, {gifts(0, 1)}, 2); // The other slot is an item link group.
-    activate(only, nullptr);
+    connect(only, true, {gifts(0, 1)});
+    activate(only, nullptr, {race}, nullptr, 1);
     only.command_room->item_names[life] = "1 Life";
     only.packet(gifts(1, 1));
     expect_notice(OverlayCategory::received, {{"Got "}, {"1 Life", HudColor::cyan}});

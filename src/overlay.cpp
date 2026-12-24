@@ -113,7 +113,7 @@ void show_shop(Page& page, const World& state) {
             const auto& reward = found->second;
             auto who = state.command_room->player_name(reward.player);
             if (who.size() > 24) who = who.substr(0, 21) + "...";
-            line.push_back({who + "'s "});
+            if (!state.standalone) line.push_back({who + "'s "});
             line.push_back({reward.label, reward.progressive ? HudColor::lime : HudColor::stock});
         }
         page.entries.push_back({wrap(line)});
@@ -128,7 +128,8 @@ void show_russian_reward(Page& page, const World& state) {
     const auto reward = state.npc_rewards.find(talk.reward);
     if (reward == state.npc_rewards.end()) return;
     if (!talk.class_only) page.entries.push_back({wrap({{"Item: "}, {reward->second.label, HudColor::lime}})});
-    if (state.command_room) page.entries.push_back({wrap({{"For: "}, {state.command_room->player_name(reward->second.player)}})});
+    if (state.command_room && !state.standalone)
+        page.entries.push_back({wrap({{"For: "}, {state.command_room->player_name(reward->second.player)}})});
 }
 
 bool visible_message(Page& page) {

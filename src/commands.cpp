@@ -229,7 +229,7 @@ std::string npc_spot(const World& state, int file, int role) {
 // The route to a spot is that of the check given there without NPC Shuffle.
 std::string spot_route(int file, std::string_view spot) {
     const int hiding = hiding_spot(spot);
-    return hiding ? std::string(level_name(file)) + " - Talk to Rex - Hiding Spot " + std::to_string(hiding) : npc_check(file, spot_index(spot));
+    return hiding ? std::string(level_name(file)) + " - Hiding Spot " + std::to_string(hiding) : npc_check(file, spot_index(spot));
 }
 
 std::string hint_npcs(World& state, std::string_view target) {

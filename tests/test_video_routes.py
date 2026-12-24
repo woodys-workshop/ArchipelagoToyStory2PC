@@ -60,8 +60,8 @@ SOULS: list = [Soul("Chick", TOY), Soul("Lock", LOCK), Soul("Rex", NPC)]''')
     {"Prize", "Shared \"🚀\"", "Barn", "", {"Jump", "", "Grab", ""}, {{"Soul of Chick", "missing_toy_souls"}}},
     {"Prize alias", "Shared \"🚀\"", "Barn", "", {"", "", "", ""}, {}},
     {"Unmapped", "Unmapped", "Barn", "", {"", "", "", ""}, {}},
-    {"Barn - Talk to Rex - Hiding Spot 1", "Talk to Rex - Barn - Hiding Spot 1", "Barn", "Aisle", {"Walk", "Push", "Jump", "Spin"}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
-    {"Barn - Talk to Rex - Hiding Spot 2", "Sheet override", "Barn", "Aisle", {"(always)", "", "", ""}, {}},
+    {"Barn - Hiding Spot 1", "Talk to Rex - Barn - Hiding Spot 1", "Barn", "Aisle", {"Walk", "Push", "Jump", "Spin"}, {{"Soul of Rex", "npc_souls"}, {"Soul of Lock", "lock_souls"}}},
+    {"Barn - Hiding Spot 2", "Sheet override", "Barn", "Aisle", {"(always)", "", "", ""}, {}},
     {"Barn - Race Token - mt", "Race Token - Barn - Hen's Spot", "Barn", "Hen's Spot", {"Run", "", "Hop", ""}, {{"Soul of Rex", "npc_souls"}}},
     {"Barn - Race Token - rex1", "Race Token - Barn - Rex Hiding Spot 1", "Barn", "Rex Hiding Spot 1", {"Run", "", "", ""}, {}},
 };
