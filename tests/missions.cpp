@@ -1,7 +1,6 @@
 #include "../src/coins.cpp"
 #include "../src/missions.hpp"
 #include "../src/npcs.hpp"
-#include "../src/russian_subtitle.hpp"
 #include "../src/state.hpp"
 
 #include <algorithm>
@@ -297,14 +296,11 @@ void offers(Game& game) {
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}, {"hamm_shop_hints", 1}});
     talk(game, w, 30);
     expect_scout(w, {50, 52}, 2);
-    assert(last_text == fallback && w.npc_dialogue.shop && w.pending_ids.empty());
-    game.region = "russian";
-    talk(game, w, 30);
-    assert(last_text == russian_subtitle(u"лавка хэмма. монеты остаются у тебя."));
+    assert(last_text == fallback && w.npc_dialogue.shop && w.npc_dialogue.rows.size() == 2 && w.pending_ids.empty());
+    talk(game, w, 30); // A second talk has nothing new to scout.
     before = wraps;
     frame(game, w);
-    assert(w.npc_dialogue.shop && w.npc_dialogue.rows.size() == 2 && wraps == before && w.outgoing.empty());
-    game.region.clear();
+    assert(w.npc_dialogue.shop && wraps == before && w.outgoing.empty());
     current_file = 2;
     talk(game, w, 6);
     assert(last_text == "bring back my ^five^ ^troops^. look for their ^flares^.");
@@ -371,17 +367,13 @@ void closing_dialogue(Game& game) {
     auto w = seed();
     w.options.update(Json{{"hamm_checks", 2}, {"hamm_shop_items", 3}});
     part = 1;
-    for (const char* region : {"us", "russian"}) {
-        game.region = region;
-        talk(game, w, 30);
-        assert(anim == 0 && mode == 2 && column == (game.region == "russian" ? 36 : 33));
-        assert(!row && !font && scroll == -36 && reader == reinterpret_cast<std::uintptr_t>(wrapped + column));
-        for (int i = 0; i < 72; ++i) assert(cells[i] == (i < column ? static_cast<unsigned char>(wrapped[i]) : ' '));
-        anim = 4096; // First frame that accepts Jump.
-        jump();
-        assert(anim == -4096);
-    }
-    game.region.clear();
+    talk(game, w, 30);
+    assert(anim == 0 && mode == 2 && column == 33);
+    assert(!row && !font && scroll == -36 && reader == reinterpret_cast<std::uintptr_t>(wrapped + column));
+    for (int i = 0; i < 72; ++i) assert(cells[i] == (i < column ? static_cast<unsigned char>(wrapped[i]) : ' '));
+    anim = 4096; // First frame that accepts Jump.
+    jump();
+    assert(anim == -4096);
     w.outgoing.clear();
     anim = -2048;
     frame(game, w);
@@ -483,12 +475,6 @@ void reward_names(Game& game) {
     w.npc_rewards[40].label = ":;?!/\\<>()";
     frame(game, w);
     assert(last_text.find("^\x87\x88?!\x8b\x8c\x8d>\x8f\x90^.") != last_text.npos);
-    for (const char* region : {"czech", "polish"}) {
-        game.region = region;
-        talk(game, w, 31);
-        assert(last_text.find("star conductor ?musicpeer? is ^???" "!???" ">??^.") != last_text.npos);
-    }
-    game.region.clear();
     w.npc_rewards[40].label = std::string(512, 'X');
     w.command_room->aliases[8] = std::string(256, 'A');
     talk(game, w, 31);
@@ -502,62 +488,38 @@ void reward_names(Game& game) {
     frame(game, w);
     assert(last_text == "bring back my ^ear^. the reward is ^?map ?width??" + star);
     assert(w.outgoing.empty() && part == 1 && dialog == 1 && subtitles == 1);
-
-    game.region = "russian";
-    w.command_room->aliases[8] = "Space Ranger (BuzzPC)";
-    w.npc_rewards[40].label = "filler item";
-    part = -1;
-    talk(game, w, 31);
-    const auto prompt = russian_subtitle(u"спасибо, что нашёл ^ухо^!");
-    assert(w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" тебя ждёт награда - ^обычный предмет^. ты также получишь ^звезду миссии^."));
-    w.standalone = false;
-    w.options["potato_head_reward_hint"] = 1;
-    talk(game, w, 31);
-    assert(!w.npc_dialogue.class_only && last_text == prompt + russian_subtitle(u" награда для игрока 8. ты также получишь ^звезду миссии^."));
-    const int before = wraps;
-    w.npc_rewards[40].label = "An Artificial Flower Has No Right to Wilt";
-    w.command_room.reset();
+    w.npc_rewards.clear(); // The room's answer is gone while the box is open.
     frame(game, w);
-    assert(wraps == before);
-    w.npc_rewards.clear();
-    frame(game, w);
-    assert(last_text.find(russian_subtitle(u"жду ответа сервера...")) != last_text.npos);
-    assert(w.outgoing.empty() && w.pending_ids.empty());
-    game.region.clear();
+    assert(last_text == "bring back my ^ear^. waiting for the room..." && w.outgoing.empty() && w.pending_ids.empty());
 }
 
 void ordinary_hamm(Game& game) {
     auto w = seed();
     w.locations["Andy's House - Hamm's 50 Coins Token"] = 60;
     w.active_ids.insert(60);
-    auto expect = [&](int cinematic, bool paid, const char* english, const char16_t* translation) {
+    auto expect = [&](int cinematic, bool paid, const char* text) {
         const int before = wraps;
         missions_frame(game, w, true);
         assert(dialog == cinematic && given == paid && wraps == before && !w.npc_dialogue.file);
-        assert(last_text == (game.region == "russian" ? russian_subtitle(translation) : english));
+        assert(last_text == text);
         assert(w.outgoing.empty() && w.pending_ids.empty());
     };
-    for (const char* region : {"us", "french", "russian"}) {
-        game.region = region;
-        w.options["hamm_checks"] = 1;
-        w.checked_ids.clear();
-        contact_hamm(game, w, 49, 0);
-        expect(1, false, "bring me ^fifty coins^ for an ^ap reward^.", u"принеси ^пятьдесят монет^ за ^награду ап^.");
-        contact_hamm(game, w, 50, -1);
-        w.checked_ids.insert(60); // The room acknowledges Hamm after contact, before the post-update.
-        expect(10, true, "well done, buzz! pick up your ^ap reward^.", u"молодец, базз! забери ^награду ап^.");
-        contact_hamm(game, w, 50, 0);
-        expect(1, true, "you already have my reward, buzz!", u"базз, ты уже получил мою награду!");
-        w.checked_ids.clear();
-        w.options["hamm_checks"] = 0;
-        contact_hamm(game, w, 50, 0);
-        expect(1, true, "hello, buzz! keep your ^coins^. i have nothing to sell today.", u"привет, базз! оставь ^монеты^ себе. сегодня я ничего не продаю.");
-    }
+    w.options["hamm_checks"] = 1;
+    contact_hamm(game, w, 49, 0);
+    expect(1, false, "bring me ^fifty coins^ for an ^ap reward^.");
+    contact_hamm(game, w, 50, -1);
+    w.checked_ids.insert(60); // The room acknowledges Hamm after contact, before the post-update.
+    expect(10, true, "well done, buzz! pick up your ^ap reward^.");
+    contact_hamm(game, w, 50, 0);
+    expect(1, true, "you already have my reward, buzz!");
+    w.checked_ids.clear();
+    w.options["hamm_checks"] = 0;
+    contact_hamm(game, w, 50, 0);
+    expect(1, true, "hello, buzz! keep your ^coins^. i have nothing to sell today.");
 }
 
 void races(Game& game) {
     auto w = seed();
-    game.region = "us";
     w.locations.insert({{"Al's Toy Barn - Race Token", 70}, {"Al's Toy Barn - Chick - Complete Race", 71},
                         {"Tarmac Trouble - Race Token", 72}});
     w.active_ids.insert({70, 71, 72});
@@ -565,7 +527,7 @@ void races(Game& game) {
     racing = 1; // The offer of a race that is a mission hints the token and its star.
     talk(game, w, 29);
     expect_scout(w, {10, 100}, 2);
-    assert(w.npc_dialogue.reward == 10 && !w.npc_dialogue.class_only);
+    assert(w.npc_dialogue.reward == 10);
     assert(last_text == "race me for ^3^ laps around the car. waiting for the room...");
     for (int state : {0, 2, 3}) { // Every other line of the giver stays native.
         racing = state;
@@ -579,7 +541,6 @@ void races(Game& game) {
     racing = 1;
     talk(game, w, 29);
     expect_scout(w, {10}, 0);
-    assert(w.npc_dialogue.class_only);
     w.options["race_giver_reward_hint"] = 1;
     w.checked_ids.insert(10); // A checked race names no reward. Its unchecked star is still hinted.
     talk(game, w, 29);
@@ -610,9 +571,6 @@ void races(Game& game) {
     expect_scout(w, {20, 200}, 2);
     assert(racing == -1 && w.npc_dialogue.reward == 20);
     assert(last_text == "i can't race without my ^5 wrenches^. you have ^4^. waiting for the room...");
-    game.region = "russian";
-    talk(game, w, 26);
-    assert(last_text.find(russian_subtitle(u"без моих ^5 ключей^ гонки не будет. у тебя ^4^.")) == 0);
     w.inventory = {{"Wrench", 1}, {"5 Wrenches", 1}, {"Bone", 5}}; // A level's bundle or its five parts release the giver.
     for (auto [file, held] : {std::pair{4, 0}, {5, 0}, {11, -1}, {13, -1}, {1, 0}}) {
         current_file = file;
@@ -621,16 +579,15 @@ void races(Game& game) {
         assert(racing == held);
     }
 
-    w.options["racing_parts_sanity"] = 0; // The wrapper takes the eleven offers in both languages: nine with bars 1, two with bars 12.
+    w.options["racing_parts_sanity"] = 0; // The wrapper takes the eleven offers: nine with bars 1, two with bars 12.
     racing = 1;
-    for (const auto& cast : casts) for (int bars : {1, 12}) for (const char* region : {"us", "russian"}) {
+    for (const auto& cast : casts) for (int bars : {1, 12}) {
         current_file = cast.file;
-        game.region = region;
         const int shown = wraps;
         talk(game, w, cast.role[RaceGiver].slot, bars);
         assert(wraps - shown == (bars == 1 ? cast.file != 14 : cast.file == 7 || cast.file == 14));
     }
-    assert(last_text.find(russian_subtitle(u"добеги до конца дорожки")) == 0 && w.outgoing.empty());
+    assert(last_text.find("reach the end of this path") == 0 && w.outgoing.empty());
 }
 } // namespace
 

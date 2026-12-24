@@ -110,33 +110,6 @@ void (*draw_text)(const char*, int, int);
 void (*draw_bitmap_text)(const char*, int, int, std::uint8_t, std::uint8_t, std::uint8_t, int);
 bool denied_jump;
 
-struct CountLabel {
-    const char *one, *many;
-    const char* for_count(int count) const { return count == 1 ? one : many; }
-};
-struct CardLabels {
-    const char *locked, *open, *unlock;
-    CountLabel tokens, tickets, missions, missing_souls;
-    const char *boss_souls, *ready, *tally;
-};
-constexpr CardLabels english_labels{
-    "locked: ", "open: ", "level unlock needed",
-    {"%d token needed", "%d tokens needed"}, {"%d/%d ticket", "%d/%d tickets"},
-    {"%d mission star missing", "%d mission stars missing"}, {"%d soul missing", "%d souls missing"},
-    "fight needs souls", "ready to enter", "%d/4 tickets"
-};
-// The Noviy Disk selector uses ASCII byte positions for Cyrillic glyphs on its menu texture.
-constexpr CardLabels russian_labels{
-    "hakqyso. ", "oskqyso. ",               // Закрыто. Открыто.
-    "ntgfn kl)w tqocn'",                    // Нужен ключ уровня
-    {"ntgfn %d gfson", "ntgno gfsonoc: %d"}, // Нужен %d жетон / Нужно жетонов: %d
-    {"bilfs: %d/%d", "bilfsy: %d/%d"},      // Билет / Билеты
-    {"ntgna %d hcfhea mirrii",               // Нужна %d звезда миссии
-     "orsalorz hcfhe mirrij: %d"},           // Осталось звезд миссий: %d
-    {"nf vcasafs %d etxi", "nf vcasafs etx: %d"}, // Не хватает %d души / Не хватает душ: %d
-    "el' bo' ntgny etxi", "mogno cojsi", "bilfsy: %d/4" // Для боя нужны души / Можно войти / Билеты: %d/4
-};
-
 void display_card(int card, int& native_token_counter) {
     poll_commands();
     std::unique_lock lock(world_mutex);
@@ -156,14 +129,13 @@ void display_card(int card, int& native_token_counter) {
     if (denied_jump) buttons &= 0xbfff;
     lock.unlock();
 
-    const auto& text = map_game->region == "russian" ? russian_labels : english_labels;
     int y = 80;
     auto line = [&](const char* format, auto... values) {
         char label[48];
         std::snprintf(label, sizeof(label), format, values...);
         int x = 256;
         if (y == 80) {
-            const char* prefix = open ? text.open : text.locked;
+            const char* prefix = open ? "open: " : "locked: ";
             // The selector centers each string and advances 13 pixels per byte, including spaces.
             const int prefix_width = 13 * static_cast<int>(std::strlen(prefix));
             const int label_width = 13 * static_cast<int>(std::strlen(label));
@@ -174,14 +146,14 @@ void display_card(int card, int& native_token_counter) {
         draw_text(label, y, x);
         y += 20;
     };
-    if (gate.missing_tokens) line(text.tokens.for_count(gate.missing_tokens), gate.missing_tokens);
-    if (gate.required_tickets) line(text.tickets.for_count(gate.required_tickets), tickets, gate.required_tickets);
-    if (gate.needs_unlock) line("%s", text.unlock);
-    if (gate.missing_stars) line(text.missions.for_count(gate.missing_stars), gate.missing_stars);
-    if (souls) line(text.missing_souls.for_count(souls), souls);
-    else if (waiting_for_boss) line("%s", text.boss_souls);
-    else if (tally) line(text.tally, tickets);
-    else if (open) line("%s", text.ready);
+    if (gate.missing_tokens) line(gate.missing_tokens == 1 ? "%d token needed" : "%d tokens needed", gate.missing_tokens);
+    if (gate.required_tickets) line(gate.required_tickets == 1 ? "%d/%d ticket" : "%d/%d tickets", tickets, gate.required_tickets);
+    if (gate.needs_unlock) line("%s", "level unlock needed");
+    if (gate.missing_stars) line(gate.missing_stars == 1 ? "%d mission star missing" : "%d mission stars missing", gate.missing_stars);
+    if (souls) line(souls == 1 ? "%d soul missing" : "%d souls missing", souls);
+    else if (waiting_for_boss) line("%s", "fight needs souls");
+    else if (tally) line("%d/4 tickets", tickets);
+    else if (open) line("%s", "ready to enter");
 }
 
 // Nullsub6 runs at the end of each selector iteration with no arguments pushed.
@@ -291,14 +263,10 @@ void title_entry(int y, const char* text, int alpha) {
         return;
     }
     title_choice(map_game->at<int>("Toy2::MainMenu::g_nextScreen"), text);
-    const bool russian = map_game->region == "russian";
-    const char* footer = russian ? "c " TS2AP_VERSION : "v " TS2AP_VERSION; // The Russian font renders 'c' as 'В'.
-    if (map_game->bad_ini) footer = russian ? "oxibka ini" : "bad ini"; // Ошибка ИНИ
+    const char* footer = map_game->bad_ini ? "bad ini" : "v " TS2AP_VERSION;
     // On the US disc and four others, the cursor arrows cover part of an entry longer than 13 characters.
-    if (show_start_ap) text = russian ? "rsaqs ap" : "start ap"; // Старт АП
-    if (show_start_ap && standalone) text = russian ? "rsaqs qaneo" : "start rando"; // Старт рандо
-    if (claimed && !show_start_ap) text = russian ? "pqoeolgisz ap" : "resume ap"; // Продолжить АП
-    if (claimed && !show_start_ap && standalone) text = russian ? "pqoeolgisz" : "resume rando"; // Продолжить
+    if (show_start_ap) text = standalone ? "start rando" : "start ap";
+    else if (claimed) text = standalone ? "resume rando" : "resume ap";
     native_menu_text(y, text, alpha);
     draw_text(footer, 232, 160);
 }

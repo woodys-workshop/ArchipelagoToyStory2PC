@@ -2,7 +2,6 @@
 #include "collectible_map.hpp"
 #include "hooks.hpp"
 #include "level_records.hpp"
-#include "russian_subtitle.hpp"
 #include "souls.hpp"
 
 #include <algorithm>
@@ -261,15 +260,7 @@ void hint_dialogue(LinkedCheck& hint) {
     // Text and spacing match the PS1 client.
     const char* text = hint.check.done ? "you've already found ^all^ of us in   ^this level^ buzz!" : "you found me buzz! have an ^ap item^!";
     char progress[96];
-    std::string translated;
-    if (game->region == "russian") {
-        if (hint.check.done && !remaining) translated = russian_subtitle(u"базз, ты уже нашёл ^все блоки^ на ^этом уровне^!");
-        else {
-            translated = russian_subtitle(hint.check.done ? u"ты уже нашёл меня, базз!" : u"ты нашёл меня, базз! вот ^предмет ап^!");
-            if (remaining) translated += russian_subtitle(u" осталось блоков с подсказками: ^") + std::to_string(remaining) + "^.";
-        }
-        text = translated.c_str();
-    } else if (remaining) {
+    if (remaining) {
         const char* format = hint.check.done ? "you already found me buzz! you're   still missing ^%d^ %s."
                                              : "you found me buzz! have an ^ap item^! only ^%d^ more %s to go!";
         std::snprintf(progress, sizeof(progress), format, remaining, remaining == 1 ? "hint block" : "hint blocks");

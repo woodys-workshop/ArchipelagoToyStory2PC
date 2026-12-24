@@ -1,5 +1,4 @@
 #include "souls.hpp"
-#include "russian_subtitle.hpp"
 #include "hooks.hpp"
 #include "level_records.hpp"
 #include "npcs.hpp"
@@ -138,14 +137,6 @@ constexpr const char* rex_lines[] = {
     "buzz are you ^bk'd^? is that why you keep talking to me?",
     "..."
 };
-constexpr const char16_t* russian_rex_lines[] = {
-    u"ты нашёл меня, базз! возьми ^предмет ап^!",
-    u"прости, базз, у меня больше ничего нет! ищи меня на другом уровне!",
-    u"базз, я же занят: стою тут и кричу! лучше спроси ^хэмма^...",
-    u"базз, ты ^застрял^? поэтому ты всё время говоришь со мной?",
-    u"..."
-};
-static_assert(std::size(rex_lines) == std::size(russian_rex_lines));
 int next_rex_line = 1;
 Game* current_game = nullptr;
 void (*native_level)(int);
@@ -267,7 +258,7 @@ void rex_dialogue(int actor, int record, const char* text, int angle, int camera
     bool eligible = tick.rex && tick.rex->slot == actor && tick.rex->record == record;
     // Dialogue::Begin writes the shared camera script operands even when it rejects a busy conversation.
     if (eligible && current_game->at<int>("Renderer::g_enableCinematicBars")) return;
-    std::string name, translated;
+    std::string name;
     int line = 0;
     if (eligible) {
         name = std::string(level_name(tick.file)) + " - Talk to Rex";
@@ -275,8 +266,7 @@ void rex_dialogue(int actor, int record, const char* text, int angle, int camera
         eligible = world.ready && world.active(name);
         if (eligible) {
             line = world.checked(name) ? next_rex_line : 0;
-            translated = localized(current_game->region == "russian", rex_lines[line], russian_rex_lines[line]);
-            text = translated.c_str();
+            text = rex_lines[line];
         }
     }
     native_dialogue(actor, record, text, angle, camera, reward);

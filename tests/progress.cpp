@@ -11,7 +11,7 @@ static int& menu_page = native_frame[10];
 
 namespace ap {
 namespace {
-Game game{"us"};
+Game game;
 std::uint16_t buttons;
 int save_loaded, next_screen, attract_timer = -1, cursor, live_progress, resets;
 Record save_record, profile_record;
@@ -46,8 +46,8 @@ void receive(std::initializer_list<Id> ids) {
 
 void capture_status(const char* text, int y, int x, std::uint8_t red, std::uint8_t green, std::uint8_t blue, int arg) {
     const std::string_view prefix(text);
-    const bool open = prefix == "open: " || prefix == "oskqyso. ";
-    assert(open || prefix == "locked: " || prefix == "hakqyso. ");
+    const bool open = prefix == "open: ";
+    assert(open || prefix == "locked: ");
     assert(red == (open ? 0 : 255) && green == (open ? 255 : 0) && blue == 0 && arg == 0x60);
     assert(lines.empty() && y == 80);
     prefix_x = x;
@@ -281,11 +281,9 @@ void title_menu() {
     stopped = false;
     game.bad_ini = true;
     check(0, "start game", "start game", "bad ini");
-    game.region = "russian";
-    check(0, "native", "native", "oxibka ini");
     game.bad_ini = false;
     world.ready = world.online = true;
-    choose(4, "native", "rsaqs ap", "c " TS2AP_VERSION);
+    choose(4, "start game", "start ap", footer);
     world.online = false;
     selected_slot = "Toy201.sav";
     file_choice = FileChoice::load;
@@ -293,16 +291,16 @@ void title_menu() {
     assert(save_record == profile_record && contents(saves / "Toy201.sav") == existing);
     live_progress = saved_card; // ShowSaveScreen reloads the record after the file menu.
     save_loaded = 1;
-    choose(4, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
+    choose(4, "continue game", "resume ap", footer);
     assert(connection == ConnectionMode::retry);
     selected_slot = "Toy207.sav";
     assert(load_profile(0) && connection == ConnectionMode::retry && save_record == other_record);
     live_progress = saved_card;
-    choose(2, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
+    choose(2, "continue game", "resume ap", footer);
     assert(live_progress == 7 && resets == 2);
 
     cursor = 8; // Level-select Cancel retains the Continue flag and the selected card.
-    choose(4, "native continue", "pqoeolgisz ap", "c " TS2AP_VERSION);
+    choose(4, "continue game", "resume ap", footer);
     selected_slot = "Toy201.sav";
     file_choice = FileChoice::cancelled_read;
     assert(!load_profile(0) && save_record == other_record && contents(saves / "Toy202.sav") == first_save);
@@ -318,9 +316,9 @@ void title_menu() {
     save_loaded = cursor = live_progress = 0; // Quit to Title, Game Over and credits reset native progress.
     save_record.fill(0);
     const auto fresh = save_record;
-    check(0, "native start", "rsaqs ap", "c " TS2AP_VERSION);
+    check(0, "start game", "start ap", footer);
     world.standalone = true;
-    choose(4, "native start", "rsaqs qaneo", "c " TS2AP_VERSION);
+    choose(4, "start game", "start rando", footer);
     assert(!load_profile(0) && contents(saves / "Toy201.sav") == updated); // Forced Save from reset RAM.
     selected_slot = "Toy208.sav";
     assert(!load_profile(0) && !fs::exists(saves / "Toy208.sav"));
@@ -342,10 +340,9 @@ void title_menu() {
     assert(contents(saves / "Toy201.sav") == updated && contents(saves / "Toy207.sav") == other);
 
     world.ready = world.online = true;
-    choose(5, "native continue", "pqoeolgisz", "c " TS2AP_VERSION); // Movie Viewer reads the live save record.
+    choose(5, "continue game", "resume rando", footer); // Movie Viewer reads the live save record.
     world.ready = false;
-    native_start_text = "native start";
-    check(next_screen, "native continue", "native start", "c " TS2AP_VERSION);
+    check(next_screen, "continue game", "start game", footer);
     assert(next_screen == 5 && !hooks && !claimed && !save_loaded && !saved_card && !live_progress && resets == 3);
     fs::current_path(old_dir);
     fs::remove_all(dir);
@@ -415,12 +412,8 @@ void token_only_final() {
     assert(level_accessible(world, 15) && buttons == jump && lines == std::vector<std::string>{"open: ready to enter"});
     sample(1);
     assert(lines == std::vector<std::string>{"open: ready to enter"}); // Open mode has no ticket tally.
-    game.region = "russian";
-    sample(1);
-    assert(lines == std::vector<std::string>{"oskqyso. mogno cojsi"});
     sample(2);
-    assert(lines == std::vector<std::string>{"hakqyso. ntgfn kl)w tqocn'"});
-    game.region = "us";
+    assert(lines == std::vector<std::string>{"locked: level unlock needed"});
 }
 
 void donated_ticket() {

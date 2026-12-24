@@ -103,7 +103,6 @@ struct NpcDialogue {
     bool shop = false;
     int coins = 0;
     Id reward = 0;
-    bool class_only = false;
     std::string prompt, star, subtitle;
     std::vector<std::pair<Id, std::string>> rows;
     std::vector<Id> scouts;

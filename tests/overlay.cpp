@@ -245,7 +245,7 @@ static std::string row_text(const Row& row) {
     return text;
 }
 
-static void dialogue(Game& game) {
+static void dialogue() {
     notices = items = {};
     subtitle = 1;
     world.npc_dialogue.file = 1;
@@ -315,40 +315,10 @@ static void dialogue(Game& game) {
     world.npc_dialogue.rows.clear();
     frame({{"my shop is empty! you keep your 7 coins. 6 of 6 claimed. press jump to continue."}}, 70);
     world.npc_dialogue.shop = false;
-    world.npc_dialogue.reward = 6;
-    const std::string item = "an artificial flower has no right to wilt (instrumental version)";
-    const std::string owner = "space ranger from the gamma quadrant of sector four (buzzpc)";
-    world.npc_rewards[6] = {item, 8, false};
-    world.command_room->aliases[8] = owner;
     step("waiting");
     assert(positions.front().second == 72);
-    game.region = "russian";
-    frame({{"item: "}, {item, HudColor::lime}, {"for: " + owner + " waiting"}});
-    assert(positions.at(painted.find("(instrumental")) == std::make_pair(32, 82));
-    assert(positions.at(painted.find("(buzzpc)")) == std::make_pair(32, 102));
-    assert(positions.front().second == 72 && positions.back().second == 112);
-    world.npc_dialogue.class_only = true;
-    step("for: " + owner + " waiting");
-    subtitle_anim = -4096;
-    step("waiting");
-    subtitle_anim = 4096;
-    world.command_room->aliases.erase(8);
-    step("for: player 8 waiting");
-    world.standalone = true;
-    step("waiting");
-    world.standalone = false;
-    world.command_room.reset();
-    step("waiting");
-    world.npc_dialogue.class_only = false;
-    world.npc_rewards[6].label = "filler item";
-    frame({{"item: "}, {"filler item", HudColor::lime}, {"waiting"}});
     subtitle = 0;
     step("waiting");
-    subtitle = 1;
-    world.npc_rewards.erase(6);
-    step("waiting");
-    subtitle = 0;
-    game.region.clear();
     world.npc_dialogue = {};
 }
 
@@ -576,7 +546,7 @@ int check() {
     styled_wraps();
     menu_layout();
     subtitle_layout();
-    dialogue(game);
+    dialogue();
     hud_layout(game);
     std::cout << "All overlay behavior checks passed.\n";
     return 0;
