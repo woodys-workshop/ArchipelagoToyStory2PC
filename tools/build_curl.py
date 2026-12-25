@@ -59,26 +59,18 @@ def prepare_source(archive, release):
 
 
 def build_static(release, options, sdk, jobs, archive):
-    cflags = "/Brepro /utf-8"
-    if sdk is None:
-        if os.environ.get("VSCMD_ARG_TGT_ARCH", "").lower() != "x86":
-            raise ValueError("Supply an x86 xwin SDK directory or run in an x86 Native Tools Command Prompt for Visual Studio")
-        toolchain = ["-DCMAKE_C_COMPILER=cl"]
-    else:
-        if not (sdk / "crt/lib/x86/libcmt.lib").is_file():
-            raise ValueError(f"Missing x86 MSVC SDK libraries in {sdk}")
-        includes = ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um")
-        libdirs = ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86")
-        # CMake 3.18 does not pass CMAKE_C_COMPILER_TARGET to clang-cl. curl still reads it for its OS string.
-        cflags += " --target=i686-pc-windows-msvc /X " + " ".join(f'/imsvc "{sdk / path}"' for path in includes)
-        libpaths = " ".join(f'/libpath:"{sdk / path}"' for path in libdirs)
-        librarian = shutil.which("llvm-lib")
-        if not librarian:
-            raise ValueError("llvm-lib is required on PATH")
-        toolchain = ["-DCMAKE_SYSTEM_NAME=Windows", "-DCMAKE_SYSTEM_PROCESSOR=x86",
-                     "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc",
-                     f"-DCMAKE_AR={librarian}", "-DCMAKE_LINKER=lld-link", "-DCMAKE_RC_COMPILER=llvm-rc",
-                     "-DCMAKE_MT=llvm-mt", f"-DCMAKE_EXE_LINKER_FLAGS={libpaths}"]
+    includes = ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um")
+    libdirs = ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86")
+    # CMake 3.18 does not pass CMAKE_C_COMPILER_TARGET to clang-cl. curl still reads it for its OS string.
+    cflags = "/Brepro --target=i686-pc-windows-msvc /X " + " ".join(f'/imsvc "{sdk / path}"' for path in includes)
+    libpaths = " ".join(f'/libpath:"{sdk / path}"' for path in libdirs)
+    librarian = shutil.which("llvm-lib")
+    if not librarian:
+        raise ValueError("llvm-lib is required on PATH")
+    toolchain = ["-DCMAKE_SYSTEM_NAME=Windows", "-DCMAKE_SYSTEM_PROCESSOR=x86",
+                 "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc",
+                 f"-DCMAKE_AR={librarian}", "-DCMAKE_LINKER=lld-link", "-DCMAKE_RC_COMPILER=llvm-rc",
+                 "-DCMAKE_MT=llvm-mt", f"-DCMAKE_EXE_LINKER_FLAGS={libpaths}"]
 
     release.prefix.mkdir(parents=True, exist_ok=True)
     source = prepare_source(archive, release)

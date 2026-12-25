@@ -18,8 +18,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
+            VALUE "CompanyName", "cheeseandcereal"
             VALUE "FileDescription", "Archipelago client for Toy Story 2 PC"
             VALUE "FileVersion", TS2AP_VERSION
+            VALUE "InternalName", "ToyStory2AP"
+            VALUE "LegalCopyright", "Copyright (C) 2026 cheeseandcereal"
             VALUE "OriginalFilename", "ToyStory2AP.asi"
             VALUE "ProductName", "Toy Story 2 Archipelago"
             VALUE "ProductVersion", TS2AP_VERSION

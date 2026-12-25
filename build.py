@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the x86 ASI and player ZIP with clang-cl and an xwin SDK, or in an x86 MSVC prompt."""
+"""Build the x86 ASI and its ZIP with clang-cl, llvm-rc and lld-link."""
 
 import argparse
 import os
@@ -18,6 +18,7 @@ from tools.build_curl import SYSTEM_LIBS, build_curl, build_zlib
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
+NAME = "ToyStory2AP"
 DEFAULT_APWORLD = ROOT / "toystory2.apworld"
 
 
@@ -33,17 +34,6 @@ def generate_headers(generated, version, apworld=None):
         for tool, header in (("convert-npcs", "npc_placements.inc"), ("convert-routes", "skip_video_routes.inc")):
             text = import_module(f"tools.{tool}").header(archive)
             (generated / header).write_text(text, encoding="utf-8", newline="\n")
-
-
-def package_player(archive, entries):
-    # Read every input before opening the ZIP, so that a missing one leaves the previous ZIP in place.
-    members = [(name, path.read_bytes()) for name, path in entries]
-    with zipfile.ZipFile(archive, "w") as package:
-        for name, data in members:
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            package.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
 def run_win32_tests(work, compiler, linker, compiled, libraries):
@@ -89,8 +79,8 @@ def run_win32_tests(work, compiler, linker, compiled, libraries):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sdk", nargs="?" if os.name == "nt" else None, type=Path, metavar="SDK_DIR",
-                        help="x86 xwin SDK directory (omit in an x86 Native Tools Command Prompt for Visual Studio)")
+    parser.add_argument("sdk", type=Path, metavar="SDK_DIR",
+                        help="x86 xwin SDK directory: crt/{include,lib/x86} and sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}")
     parser.add_argument("--apworld", type=Path, metavar="PATH",
                         help="local Toy Story 2 APWorld (default: toystory2.apworld in the repository root)")
     parser.add_argument("--curl-archive", type=Path, help="local pinned curl release ZIP for an offline build")
@@ -100,7 +90,9 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
-    sdk = args.sdk.resolve() if args.sdk else None
+    sdk = args.sdk.resolve()
+    if not (sdk / "crt/lib/x86/libcmt.lib").is_file():
+        parser.error(f"missing x86 MSVC SDK libraries in {sdk}")
 
     version_header = (ROOT / "src/version.h").read_text(encoding="ascii")
     match = re.search(r'^#define TS2AP_VERSION "(\d+\.\d+\.\d+)"$', version_header, re.MULTILINE)
@@ -123,29 +115,21 @@ def main():
     objects = BUILD / "obj"
     scripts.mkdir(parents=True, exist_ok=True)
     objects.mkdir(exist_ok=True)
-    output = scripts / "ToyStory2AP.asi"
+    output = scripts / f"{NAME}.asi"
 
-    flags = ["/nologo", "/std:c++17", "/EHsc", "/MT", "/O2", "/utf-8", "/DNDEBUG", "/DNOMINMAX=",
-             "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0602", "/DCURL_STATICLIB",
-             f"/I{ROOT / 'third_party'}", f"/I{generated}", f"/I{curl_include}", f"/I{zlib_include}"]
-    link_flags = ["/nologo", "/machine:x86", "/incremental:no", "/opt:ref", "/opt:icf"]
-    dll_flags = ["/dll", f"/out:{output}"]
-    if sdk is None:
-        compiler = ["cl", *flags]
-        linker = ["link", *link_flags]
-        rc = ["rc"]
-    else:
-        compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/X", *flags]
-        for include in ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um"):
-            compiler += ["/imsvc", str(sdk / include)]
-        linker = ["lld-link", *link_flags, "/timestamp:0"]
-        dll_flags.append("/noimplib")
-        for library in ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86"):
-            linker.append(f"/libpath:{sdk / library}")
-        rc = ["llvm-rc", "/I", sdk / "sdk/include/um", "/I", sdk / "sdk/include/shared"]
+    compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/X", "/std:c++17", "/EHsc", "/MT", "/O2",
+                "/DNDEBUG", "/D_WIN32_WINNT=0x0602",  # Windows 8: MSVC's static C++ standard library imports its functions
+                "/DWIN32_LEAN_AND_MEAN", "/DNOMINMAX=", "/DCURL_STATICLIB"]
+    compiler += [f"/I{path}" for path in (ROOT / "third_party", generated, curl_include, zlib_include)]
+    for include in ("crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um"):
+        compiler += ["/imsvc", sdk / include]
+    linker = ["lld-link", "/machine:x86", "/opt:ref", "/opt:icf", "/nodefaultlib:libucrt.lib", "/defaultlib:ucrt.lib"]
+    for library in ("crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86"):
+        linker.append(f"/libpath:{sdk / library}")
 
     resource = objects / "version.res"
-    subprocess.run([*rc, "/d", f"TS2AP_VERSION_NUMBERS={version.replace('.', ',')},0", "/fo", resource, "version.rc"],
+    subprocess.run(["llvm-rc", "/I", sdk / "sdk/include/um", "/I", sdk / "sdk/include/shared",
+                    "/d", f"TS2AP_VERSION_NUMBERS={version.replace('.', ',')},0", "/fo", resource, "version.rc"],
                    cwd=ROOT / "src", check=True)
 
     def compile_source(source):
@@ -160,10 +144,15 @@ def main():
     if args.win32_tests:
         with TemporaryDirectory(prefix="ts2-ap-win32-") as directory:
             run_win32_tests(Path(directory), compiler, linker, compiled, libraries)
-    subprocess.run([*linker, *dll_flags, *compiled, resource, *libraries], cwd=ROOT, check=True)
-    config = shutil.copyfile(ROOT / "scripts/ToyStory2AP.ini", scripts / "ToyStory2AP.ini")
-    archive = BUILD / "ToyStory2AP.zip"
-    package_player(archive, [("scripts/ToyStory2AP.asi", output), ("scripts/ToyStory2AP.ini", config)])
+    # Embed common PE metadata when linking
+    subprocess.run([*linker, "/dll", "/noimplib", f"/out:{output}", "/release",
+                    "/debug", f"/pdb:{objects / NAME}.pdb", f"/pdbaltpath:{NAME}.pdb", "/ignore:4099",
+                    *compiled, resource, *libraries], cwd=ROOT, check=True)
+    config = shutil.copyfile(ROOT / f"scripts/{NAME}.ini", scripts / f"{NAME}.ini")
+    archive = BUILD / f"{NAME}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+        package.write(output, f"scripts/{NAME}.asi")
+        package.write(config, f"scripts/{NAME}.ini")
     print(f"Built {output}\nPackaged {archive}")
 
 
