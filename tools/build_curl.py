@@ -14,15 +14,15 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SYSTEM_LIBS = ("ws2_32.lib", "iphlpapi.lib", "bcrypt.lib", "advapi32.lib", "crypt32.lib", "secur32.lib")
+SYSTEM_LIBS = ("ws2_32.lib", "iphlpapi.lib", "bcrypt.lib", "crypt32.lib", "secur32.lib")
 
 
 SourceZip = namedtuple("SourceZip", "prefix directory url sha256")
 
 
-# Published digest: https://github.com/curl/curl/releases/tag/curl-8_23_0
-CURL = SourceZip(ROOT / "build/curl", "curl-8.23.0", "https://curl.se/download/curl-8.23.0.zip",
-                 "85477fe11408471285f38a601e7c6f53470d13be9a5a316919b071ad02e68213")
+# Published digest: https://github.com/curl/curl/releases/tag/curl-8_24_0
+CURL = SourceZip(ROOT / "build/curl", "curl-8.24.0", "https://curl.se/download/curl-8.24.0.zip",
+                 "1642995619fee78e8a7eac5e5d1ef518222b176dc801225ffeb10e2b58fcb413")
 ZLIB = SourceZip(ROOT / "build/zlib", "zlib-1.4", "https://github.com/madler/zlib/releases/download/v1.4/zlib14.zip",
                  "38bc7ed1c8ac3c870a159623deacf74a46c393ae1ad23f1dca1ed8e272deb058")
 
